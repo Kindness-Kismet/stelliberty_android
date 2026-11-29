@@ -26,7 +26,7 @@ GeoSite 内存列表与匹配器同样按源内容、loader 和 matcher 分版�
 
 `DomainSetBuilder` 的普通 ASCII 域名直接校验并反转，复杂通配符与 Unicode 使用原语法；匹配集合的二进制读写使用整段数组，格式与 MRS 保持一致。
 
-配置应用期间通过 `PauseAutoHealthChecks` 等待自动测速，配置与规则加载完成后恢复；手动测速即时执行。
+配置解析与应用通过可嵌套的 `DeferAutoHealthChecks` 延后新的自动测速，provider 取消时立即退出等待；已开始的测速和手动测速继续运行。启动与运行时重载覆盖解析至应用结束，避免旧测速的网络耗时阻塞重载。
 
 `prebuild.py` 首次下载最新稳定版 Go 到 `build/go/` 并校验官方 SHA256，日常构建离线复用；`--refresh-go` 检查更新，本地与发布工作流共用这套流程。`go.mod` 的兼容级别不能当作实际编译器版本。
 

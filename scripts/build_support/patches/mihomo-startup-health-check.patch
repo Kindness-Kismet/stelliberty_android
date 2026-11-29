@@ -1,31 +1,56 @@
 diff --git a/adapter/provider/healthcheck.go b/adapter/provider/healthcheck.go
-index 822a00d5..bf112ef7 100644
+index 822a00d5..8714b134 100644
 --- a/adapter/provider/healthcheck.go
 +++ b/adapter/provider/healthcheck.go
-@@ -21,6 +21,22 @@ type HealthCheckOption struct {
+@@ -21,6 +21,47 @@ type HealthCheckOption struct {
  	Interval uint
  }
  
-+var autoHealthChecksGate sync.RWMutex
++var autoHealthChecksGate struct {
++	sync.Mutex
++	depth int
++	ready chan struct{}
++}
 +
-+// 自动测速等待配置与规则加载完成，手动测速保持即时执行。
-+func PauseAutoHealthChecks() func() {
++// 配置解析和应用可嵌套延后新的自动测速；已开始的测速和手动测速继续执行。
++func DeferAutoHealthChecks() func() {
 +	autoHealthChecksGate.Lock()
-+	return autoHealthChecksGate.Unlock
++	if autoHealthChecksGate.depth == 0 {
++		autoHealthChecksGate.ready = make(chan struct{})
++	}
++	autoHealthChecksGate.depth++
++	autoHealthChecksGate.Unlock()
++	return func() {
++		autoHealthChecksGate.Lock()
++		defer autoHealthChecksGate.Unlock()
++		autoHealthChecksGate.depth--
++		if autoHealthChecksGate.depth == 0 {
++			close(autoHealthChecksGate.ready)
++		}
++	}
 +}
 +
 +func (hc *HealthCheck) autoCheck() {
-+	autoHealthChecksGate.RLock()
-+	autoHealthChecksGate.RUnlock()
-+	if hc.ctx.Err() == nil {
-+		hc.check()
++	for hc.ctx.Err() == nil {
++		autoHealthChecksGate.Lock()
++		ready, deferred := autoHealthChecksGate.ready, autoHealthChecksGate.depth > 0
++		autoHealthChecksGate.Unlock()
++		if !deferred {
++			hc.check()
++			return
++		}
++		select {
++		case <-ready:
++		case <-hc.ctx.Done():
++			return
++		}
 +	}
 +}
 +
  type extraOption struct {
  	expectedStatus utils.IntRanges[uint16]
  	filters        map[string]struct{}
-@@ -43,14 +59,14 @@ type HealthCheck struct {
+@@ -43,14 +84,14 @@ type HealthCheck struct {
  
  func (hc *HealthCheck) process() {
  	ticker := time.NewTicker(hc.interval)
@@ -56,7 +81,7 @@ index fa7d56bc..e545e1fa 100644
  }
  
 diff --git a/hub/executor/executor.go b/hub/executor/executor.go
-index 796face2..941ea210 100644
+index 796face2..9202a350 100644
 --- a/hub/executor/executor.go
 +++ b/hub/executor/executor.go
 @@ -14,6 +14,7 @@ import (
@@ -71,8 +96,28 @@ index 796face2..941ea210 100644
  func ApplyConfig(cfg *config.Config, force bool) {
  	mux.Lock()
  	defer mux.Unlock()
-+	resumeHealthChecks := provider.PauseAutoHealthChecks()
++	resumeHealthChecks := provider.DeferAutoHealthChecks()
 +	defer resumeHealthChecks()
  	log.SetLevel(cfg.General.LogLevel)
  
  	tunnel.OnSuspend()
+diff --git a/hub/hub.go b/hub/hub.go
+index 29ddd2e6..860648b9 100644
+--- a/hub/hub.go
++++ b/hub/hub.go
+@@ -1,6 +1,7 @@
+ package hub
+ 
+ import (
++	"github.com/metacubex/mihomo/adapter/provider"
+ 	"github.com/metacubex/mihomo/config"
+ 	"github.com/metacubex/mihomo/hub/executor"
+ 	"github.com/metacubex/mihomo/hub/route"
+@@ -84,5 +85,7 @@ func applyRoute(cfg *config.Config) {
+ 
+ // Parse call at the beginning of mihomo
+ func Parse(configBytes []byte, options ...Option) error {
++	resumeHealthChecks := provider.DeferAutoHealthChecks()
++	defer resumeHealthChecks()
+ 	var cfg *config.Config
+ 	var err error
