@@ -2,6 +2,7 @@ package com.stelliberty.android.service
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.os.SystemClock
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.system.Os
@@ -9,6 +10,7 @@ import android.system.OsConstants
 import com.stelliberty.android.R
 import com.stelliberty.android.StellibertyApplication
 import com.stelliberty.android.data.repository.OverrideJsonStore
+import com.stelliberty.android.data.repository.ProfileProcessor
 import com.stelliberty.android.data.store.ProfileTransformWriter
 import com.stelliberty.android.data.store.SubscriptionStore
 import com.stelliberty.android.domain.model.AppProxyMode
@@ -21,10 +23,13 @@ import com.stelliberty.android.platform.ProxyState
 import com.stelliberty.android.platform.StorageKeys
 import com.stelliberty.android.platform.TunMode
 import com.stelliberty.android.util.AppLogger
+import com.stelliberty.android.util.OperationFeedback
 import java.io.File
 import java.io.FileDescriptor
 import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +52,7 @@ class StellibertyTunService : VpnService() {
         DynamicNotificationManager(this, scope, StellibertyApplication.instance.connectionManager)
     }
 
+    private val serviceController: ProxyServiceController by inject()
     private val overrideStore: OverrideJsonStore by inject()
     private val subscriptionStore: SubscriptionStore by inject()
     private val transformWriter: ProfileTransformWriter by inject()
@@ -82,16 +88,28 @@ class StellibertyTunService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            if (serviceController.restoreAfterProcessDeath(TunMode.Vpn)) return START_STICKY
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        when (intent.action) {
             ACTION_START -> {
                 val subscriptionId = intent.getStringExtra(ProxyServiceController.EXTRA_SUBSCRIPTION_ID)
                 startProxy(subscriptionId)
             }
 
-            ACTION_STOP -> stopProxy()
+            ACTION_STOP -> {
+                stopProxy()
+                return START_NOT_STICKY
+            }
             ACTION_RESTART -> {
                 val subscriptionId = intent.getStringExtra(ProxyServiceController.EXTRA_SUBSCRIPTION_ID)
                 restartProxy(subscriptionId)
+            }
+            ACTION_RELOAD -> {
+                val subscriptionId = intent.getStringExtra(ProxyServiceController.EXTRA_SUBSCRIPTION_ID)
+                reloadProxy(subscriptionId)
             }
         }
         return START_STICKY
@@ -105,6 +123,7 @@ class StellibertyTunService : VpnService() {
             return
         }
         startJob = scope.launch {
+            val startupStartedAt = SystemClock.elapsedRealtime()
             AppLogger.info(TAG, "Starting proxy, subscription: $subscriptionId")
             // 带了订阅编号就必须能读到它的配置，读不到说明文件坏了或没落盘，属于错误。
             // 没带编号是「一条订阅都没有」，写一份内置配置照常启动，流量直连。
@@ -158,8 +177,7 @@ class StellibertyTunService : VpnService() {
                 ConfigGenerator.readSubscriptionMixedPort(this@StellibertyTunService, it)
             }
             // 系统代理指向 mixed-port，开启时内核必须监听它。
-            val mixedPortRequired = systemProxy || subscriptionStore.anyUpdatesViaCore()
-            val mixedPort = RuntimeOverrideBuilder.resolveMixedPort(userOverride, subMixedPort, mixedPortRequired)
+            val mixedPort = RuntimeOverrideBuilder.resolveMixedPort(userOverride, subMixedPort)
             AppLogger.info(
                 TAG,
                 "VPN options: ipv6=$allowIpv6, bypassPrivate=$bypassPrivate, dnsHijacking=$dnsHijacking, " +
@@ -300,7 +318,6 @@ class StellibertyTunService : VpnService() {
                 userOverride = userOverride,
                 tunFd = fd,
                 tunMode = TunMode.Vpn,
-                mixedPortRequired = mixedPortRequired,
                 subscriptionMixedPort = subMixedPort,
             )
 
@@ -339,7 +356,7 @@ class StellibertyTunService : VpnService() {
 
             dynamicNotification.start(storage)
             PlatformStorage(this@StellibertyTunService).putString(StorageKeys.SERVICE_WAS_RUNNING, "true")
-            AppLogger.info(TAG, "Proxy running, fd=$fd")
+            AppLogger.info(TAG, "Proxy running, fd=$fd startup=${SystemClock.elapsedRealtime() - startupStartedAt}ms")
 
             val monitorWorkDir = if (subscriptionId != null) {
                 ProfileFileOps.getSubscriptionDir(this@StellibertyTunService, subscriptionId)
@@ -393,9 +410,34 @@ class StellibertyTunService : VpnService() {
         }
     }
 
+    private fun reloadProxy(subscriptionId: String?) {
+        scope.launch {
+            cleanupMutex.withLock {
+                if (ProxyServiceBridge.state.value.state != ProxyState.Running ||
+                    runner.activeSubscriptionId != subscriptionId
+                ) return@withLock
+                try {
+                    ProfileProcessor.withProcessLock {
+                        if (ProxyServiceBridge.state.value.state != ProxyState.Running ||
+                            subscriptionStore.currentId() != subscriptionId
+                        ) return@withProcessLock
+                        transformWriter.writeRuntime(subscriptionStore.current())
+                        withContext(NonCancellable) { runner.reload() }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLogger.error(TAG, "Failed to reload proxy configuration", e)
+                    OperationFeedback.show(R.string.operation_reload_failed)
+                }
+            }
+        }
+    }
+
     private fun stopProxy() {
         restartJob?.cancel()
         if (stopJob?.isActive == true) return
+        PlatformStorage(this).putString(StorageKeys.SERVICE_WAS_RUNNING, "false")
         AppLogger.info(TAG, "Stopping proxy...")
         ProxyServiceBridge.updateState(ProxyServiceStatus(ProxyState.Stopping, tunMode = TunMode.Vpn))
         dynamicNotification.stop()
@@ -405,7 +447,6 @@ class StellibertyTunService : VpnService() {
                 monitorJob?.cancelAndJoin()
                 runner.stop()
                 closeTunFd()
-                PlatformStorage(this@StellibertyTunService).putString(StorageKeys.SERVICE_WAS_RUNNING, "false")
                 ProxyServiceBridge.markStopped(TunMode.Vpn)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -456,6 +497,7 @@ class StellibertyTunService : VpnService() {
         const val ACTION_START = "com.stelliberty.android.START"
         const val ACTION_STOP = "com.stelliberty.android.STOP"
         const val ACTION_RESTART = "com.stelliberty.android.RESTART"
+        const val ACTION_RELOAD = "com.stelliberty.android.RELOAD"
 
         private const val TUN_SUBNET_PREFIX = 30
         private const val TUN_GATEWAY = "198.18.0.1"

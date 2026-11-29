@@ -3,9 +3,11 @@ package com.stelliberty.android.service
 import android.app.Service
 import android.content.Intent
 import android.os.IBinder
+import android.os.SystemClock
 import com.stelliberty.android.R
 import com.stelliberty.android.StellibertyApplication
 import com.stelliberty.android.data.repository.OverrideJsonStore
+import com.stelliberty.android.data.repository.ProfileProcessor
 import com.stelliberty.android.data.store.ProfileTransformWriter
 import com.stelliberty.android.data.store.SubscriptionStore
 import com.stelliberty.android.domain.model.AppProxyMode
@@ -21,15 +23,19 @@ import com.stelliberty.android.platform.StorageKeys
 import com.stelliberty.android.platform.TunMode
 import com.stelliberty.android.service.StellibertyRootService.Companion.EXTRA_SUBMODE
 import com.stelliberty.android.util.AppLogger
+import com.stelliberty.android.util.OperationFeedback
 import java.io.File
 import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -57,6 +63,7 @@ class StellibertyRootService : Service() {
         DynamicNotificationManager(this, scope, StellibertyApplication.instance.connectionManager)
     }
 
+    private val serviceController: ProxyServiceController by inject()
     private val overrideStore: OverrideJsonStore by inject()
     private val subscriptionStore: SubscriptionStore by inject()
     private val transformWriter: ProfileTransformWriter by inject()
@@ -100,18 +107,23 @@ class StellibertyRootService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopProxy()
-            return START_STICKY
+        if (intent == null) {
+            if (serviceController.restoreAfterProcessDeath(currentSubmode.tunMode)) return START_STICKY
+            stopSelf()
+            return START_NOT_STICKY
         }
-        val requested = Submode.from(intent?.getStringExtra(EXTRA_SUBMODE))
-        currentSubmode = if (intent?.hasExtra(EXTRA_SUBMODE) == true) {
+        if (intent.action == ACTION_STOP) {
+            stopProxy()
+            return START_NOT_STICKY
+        }
+        val requested = Submode.from(intent.getStringExtra(EXTRA_SUBMODE))
+        currentSubmode = if (intent.hasExtra(EXTRA_SUBMODE)) {
             requested
         } else {
             val active = PlatformStorage(this).getString(StorageKeys.ROOT_SUBMODE_ACTIVE, "")
             Submode.from(active.ifEmpty { requested.storageValue })
         }
-        when (intent?.action) {
+        when (intent.action) {
             ACTION_START -> {
                 val subscriptionId = intent.getStringExtra(ProxyServiceController.EXTRA_SUBSCRIPTION_ID)
                 val attachOnly = intent.getBooleanExtra(EXTRA_ATTACH_ONLY, false)
@@ -121,6 +133,10 @@ class StellibertyRootService : Service() {
             ACTION_RESTART -> {
                 val subscriptionId = intent.getStringExtra(ProxyServiceController.EXTRA_SUBSCRIPTION_ID)
                 restartProxy(subscriptionId)
+            }
+            ACTION_RELOAD -> {
+                val subscriptionId = intent.getStringExtra(ProxyServiceController.EXTRA_SUBSCRIPTION_ID)
+                reloadProxy(subscriptionId)
             }
         }
         return START_STICKY
@@ -140,6 +156,7 @@ class StellibertyRootService : Service() {
         }
         startJobAttachOnly = attachOnly
         startJob = scope.launch {
+            val startupStartedAt = SystemClock.elapsedRealtime()
             inFlight?.join()
             val submode = currentSubmode
             val tunMode = submode.tunMode
@@ -198,13 +215,18 @@ class StellibertyRootService : Service() {
                 AppLogger.info(TAG, "Submode changed while app was killed (active=$submodeActive, requested=${submode.storageValue}), restarting")
             }
             var restartForProxyGroup = false
+            var restartForAppUpgrade = false
             if (existingPid > 0 && existingSecret.isNotEmpty() && !subscriptionMismatch && !tetherModeMismatch && !submodeMismatch) {
                 val ec = overrideStore.load().resolveExternalController()
                 val attached = runner.attachToExisting(existingPid, existingSecret, ec, subscriptionId)
                 if (attached) {
-                    restartForProxyGroup = RootHelper.mihomoGroup(existingPid) != appUid
+                    val runtime = RootHelper.mihomoRuntimeInfo(existingPid)
+                    restartForProxyGroup = runtime?.group != appUid
+                    // 覆盖安装后旧进程仍加载旧库，必须换成当前安装目录的内核才能使用新增接口。
+                    val currentExecutable = File(applicationInfo.nativeLibraryDir, "libmihomo_runner.so").canonicalPath
+                    restartForAppUpgrade = runtime != null && runtime.executable != currentExecutable
                 }
-                if (attached && !restartForProxyGroup) {
+                if (attached && !restartForProxyGroup && !restartForAppUpgrade) {
                     val existingStartTime =
                         storage.getString(StorageKeys.ROOT_START_TIME, "").toLongOrNull() ?: Clock.System.now().toEpochMilliseconds()
                     AppLogger.info(TAG, "Reconnected to existing mihomo: pid=$existingPid submode=${submode.storageValue}")
@@ -252,13 +274,14 @@ class StellibertyRootService : Service() {
                 }
                 AppLogger.info(
                     TAG,
-                    if (restartForProxyGroup) "Restarting existing mihomo to assign its proxy group"
+                    if (restartForAppUpgrade) "Restarting existing mihomo after application upgrade"
+                    else if (restartForProxyGroup) "Restarting existing mihomo to assign its proxy group"
                     else "Existing process pid=$existingPid failed attach verification, cleaning up",
                 )
             }
 
-            // 已确认仍在运行的旧内核需要重启迁移 GID，过期 PID 仍保持停止。
-            if (attachOnly && !restartForProxyGroup) {
+            // 已确认仍在运行的内核可迁移版本与 GID，过期 PID 仍保持停止。
+            if (attachOnly && !restartForProxyGroup && !restartForAppUpgrade) {
                 if (!isActive) {
                     AppLogger.info(TAG, "Attach-only start superseded, leaving state to the new start")
                     return@launch
@@ -348,23 +371,44 @@ class StellibertyRootService : Service() {
                 userOverride = userOverride,
                 tunFd = -1,
                 tunMode = submode.tunMode,
-                mixedPortRequired = subscriptionStore.anyUpdatesViaCore(),
                 subscriptionMixedPort = subMixedPort,
                 tproxyForTether = tproxyForTether,
             )
 
             val subscription = subscriptionId?.let(subscriptionStore::findImported)
-            val success = runner.start(
-                subscriptionId = subscriptionId,
-                useRoot = true,
-                overrideJsonPath = overrideFile.absolutePath,
-                secret = secret,
-                externalController = extCtl,
-                ageSecretKey = subscription?.ageSecretKey.orEmpty(),
-                transformPath = transformWriter.writeRuntime(subscription),
-            )
+            val transformPath = transformWriter.writeRuntime(subscription)
+            val (success, dnsApplied) = coroutineScope {
+                val natSupport = async { RootDnsHijacker.probeIpv6Nat() }
+                // DNS 与 TPROXY 只依赖固定 UID 和端口，停止时等待规则安装与内核启动共同收敛。
+                val routing = async {
+                    // 探测先完成，避免与自己的批量安装竞争 xtables 锁。
+                    val ipv6NatSupport = natSupport.await() ?: return@async false
+                    val applied = submode != Submode.Tproxy || applyTproxyRules(storage)
+                    ensureActive()
+                    applied && startDnsCoordinator(storage, appUid, submode, ipv6NatSupport)
+                }
+                val coreStarted = runner.start(
+                    subscriptionId = subscriptionId,
+                    useRoot = true,
+                    overrideJsonPath = overrideFile.absolutePath,
+                    secret = secret,
+                    externalController = extCtl,
+                    ageSecretKey = subscription?.ageSecretKey.orEmpty(),
+                    transformPath = transformPath,
+                )
+                if (!coreStarted) {
+                    routing.cancelAndJoin()
+                    natSupport.cancelAndJoin()
+                    false to false
+                } else {
+                    // TUN 热点规则的 goto 目标由内核创建，必须等内核就绪。
+                    if (submode == Submode.Tun) applyTetherRules(storage, tproxyForTether)
+                    true to routing.await()
+                }
+            }
             ensureActive()
             if (!success) {
+                teardownAllRootRules()
                 val errorMsg = runner.errorMessage.ifBlank { getString(R.string.error_start_failed) }
                 AppLogger.error(TAG, "Failed to start mihomo (ROOT): $errorMsg")
                 ProxyServiceBridge.updateState(
@@ -379,14 +423,6 @@ class StellibertyRootService : Service() {
             storage.putString(StorageKeys.ROOT_TETHER_MODE_ACTIVE, tetherModeRequested)
             storage.putString(StorageKeys.ROOT_SUBMODE_ACTIVE, submode.storageValue)
 
-            val routingApplied = when (submode) {
-                Submode.Tun -> {
-                    applyTetherRules(storage, tproxyForTether)
-                    true
-                }
-                Submode.Tproxy -> applyTproxyRules(storage)
-            }
-            val dnsApplied = routingApplied && startDnsCoordinator(storage, appUid, submode)
             ensureActive()
             if (!dnsApplied) {
                 failRoutingSetup(storage)
@@ -405,7 +441,7 @@ class StellibertyRootService : Service() {
             )
             dynamicNotification.start(storage, tunMode)
             storage.putString(StorageKeys.SERVICE_WAS_RUNNING, "true")
-            AppLogger.info(TAG, "Proxy running (ROOT $submode)")
+            AppLogger.info(TAG, "Proxy running (ROOT $submode), startup=${SystemClock.elapsedRealtime() - startupStartedAt}ms")
 
             val workDir = if (subscriptionId != null) ProfileFileOps.getRuntimeDir(
                 this@StellibertyRootService,
@@ -426,7 +462,12 @@ class StellibertyRootService : Service() {
         return RootTproxyApplier.apply(appUid, selectedUids, proxyMode, ifaces, ipv6Enabled)
     }
 
-    private suspend fun startDnsCoordinator(storage: PlatformStorage, appUid: Int, submode: Submode): Boolean {
+    private suspend fun startDnsCoordinator(
+        storage: PlatformStorage,
+        appUid: Int,
+        submode: Submode,
+        ipv6NatSupport: Boolean? = RootDnsHijacker.probeIpv6Nat(),
+    ): Boolean {
         val ipv6Routing: ((Boolean, List<String>) -> Boolean)? = if (
             submode == Submode.Tproxy && storage.getString(StorageKeys.VPN_ALLOW_IPV6, "false") == "true"
         ) {
@@ -437,7 +478,7 @@ class StellibertyRootService : Service() {
             }
             refresh
         } else null
-        return dnsCoordinator.start(appUid, submode == Submode.Tproxy, ipv6Routing)
+        return dnsCoordinator.start(appUid, submode == Submode.Tproxy, ipv6Routing, ipv6NatSupport)
     }
 
     private suspend fun resolveProxyUids(storage: PlatformStorage): Set<Int> {
@@ -602,6 +643,30 @@ class StellibertyRootService : Service() {
         }
     }
 
+    private fun reloadProxy(subscriptionId: String?) {
+        scope.launch {
+            cleanupMutex.withLock {
+                if (ProxyServiceBridge.state.value.state != ProxyState.Running ||
+                    runner.activeSubscriptionId != subscriptionId
+                ) return@withLock
+                try {
+                    ProfileProcessor.withProcessLock {
+                        if (ProxyServiceBridge.state.value.state != ProxyState.Running ||
+                            subscriptionStore.currentId() != subscriptionId
+                        ) return@withProcessLock
+                        transformWriter.writeRuntime(subscriptionStore.current())
+                        withContext(NonCancellable) { runner.reload() }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLogger.error(TAG, "Failed to reload proxy configuration", e)
+                    OperationFeedback.show(R.string.operation_reload_failed)
+                }
+            }
+        }
+    }
+
     private fun stopProxy() {
         restartJob?.cancel()
         if (stopJob?.isActive == true) return
@@ -643,6 +708,7 @@ class StellibertyRootService : Service() {
         const val ACTION_START = "com.stelliberty.android.ROOT_START"
         const val ACTION_STOP = "com.stelliberty.android.ROOT_STOP"
         const val ACTION_RESTART = "com.stelliberty.android.ROOT_RESTART"
+        const val ACTION_RELOAD = "com.stelliberty.android.ROOT_RELOAD"
         const val EXTRA_SUBMODE = "submode"
         const val EXTRA_ATTACH_ONLY = "attach_only"
 

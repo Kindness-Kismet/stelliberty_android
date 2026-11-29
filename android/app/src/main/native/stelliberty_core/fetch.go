@@ -6,7 +6,6 @@ package main
 import "C"
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,21 +13,25 @@ import (
 	"io"
 	"mime"
 	"net"
-	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"path"
 	P "path"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/metacubex/http"
+	"github.com/metacubex/mihomo/component/ca"
+	"github.com/metacubex/mihomo/component/dialer"
 	clashHttp "github.com/metacubex/mihomo/component/http"
 	"github.com/metacubex/mihomo/config"
-	Const "github.com/metacubex/mihomo/constant"
+	PProvider "github.com/metacubex/mihomo/constant/provider"
+	"github.com/metacubex/mihomo/log"
+	RP "github.com/metacubex/mihomo/rules/provider"
 )
 
 const fetchTimeout = 60 * time.Second
@@ -97,14 +100,11 @@ func runFetchAndValid(
 		effectiveUA = clashHttp.UA()
 	}
 
-	var options []clashHttp.Option
-	if httpProxy != "" {
-		proxyURL, err := url.Parse(httpProxy)
-		if err != nil {
-			return nil, fmt.Errorf("parse http proxy: %w", err)
-		}
-		options = append(options, clashHttp.WithDialer(connectDialer{proxyAddr: proxyURL.Host}))
+	client, err := newFetchClient(httpProxy)
+	if err != nil {
+		return nil, err
 	}
+	defer client.CloseIdleConnections()
 
 	configPath := P.Join(workDir, "config.yaml")
 	result := &FetchResult{}
@@ -123,9 +123,11 @@ func runFetchAndValid(
 			Progress:    -1,
 			MaxProgress: -1,
 		})
-		if err := fetchURL(ctx, u, configPath, result, effectiveUA, options); err != nil {
+		started := time.Now()
+		if err := fetchURL(ctx, u, configPath, result, effectiveUA, client); err != nil {
 			return nil, err
 		}
+		log.Infoln("Configuration fetch complete in %dms", time.Since(started).Milliseconds())
 	}
 
 	raw, err := os.ReadFile(configPath)
@@ -141,10 +143,13 @@ func runFetchAndValid(
 	if err := os.MkdirAll(providersDir, 0700); err != nil {
 		return nil, fmt.Errorf("create providers dir: %w", err)
 	}
+	seedRuleProviderCache(workDir, rawCfg)
 	patchProvidersPath(rawCfg, providersDir)
 	result.BuiltinChainProxyNames = builtinChainProxyNames(rawCfg.Proxy)
 
-	prefetchProviders(ctx, token, rawCfg, effectiveUA, options)
+	if err := prefetchProviders(ctx, token, rawCfg, effectiveUA, client); err != nil {
+		return nil, err
+	}
 
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -160,6 +165,7 @@ func runFetchAndValid(
 	if err != nil {
 		return nil, fmt.Errorf("validate config: %w", err)
 	}
+	warmRuleProviders(ctx, rawCfg)
 	destroyProviders(cfg)
 
 	return result, nil
@@ -187,7 +193,50 @@ func setProgress(token int32, p FetchProgress) {
 	}
 }
 
-func fetchURL(ctx context.Context, u *url.URL, dest string, result *FetchResult, userAgent string, options []clashHttp.Option) error {
+// 连接只在一次导入内复用，结束时关闭，下一次导入按最新代理设置重新拨号。
+func newFetchClient(httpProxy string) (*http.Client, error) {
+	tlsConfig, err := ca.GetTLSConfig(ca.Option{})
+	if err != nil {
+		return nil, err
+	}
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		return dialer.DialContext(ctx, network, address)
+	}
+	transport := &http.Transport{
+		DialContext:           dial,
+		TLSClientConfig:       tlsConfig,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          prefetchConcurrency,
+		MaxIdleConnsPerHost:   prefetchConcurrency,
+		IdleConnTimeout:       30 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: time.Second,
+	}
+	if httpProxy != "" {
+		proxyURL, err := url.Parse(httpProxy)
+		if err != nil {
+			return nil, fmt.Errorf("parse http proxy: %w", err)
+		}
+		// HTTP 使用代理请求，HTTPS 才建立 CONNECT 隧道，兼容限制 CONNECT 端口的系统代理。
+		transport.Proxy = http.ProxyURL(proxyURL)
+	}
+	return &http.Client{Transport: transport}, nil
+}
+
+func fetchRequest(ctx context.Context, client *http.Client, u *url.URL, userAgent string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", userAgent)
+	if user := u.User; user != nil {
+		password, _ := user.Password()
+		req.SetBasicAuth(user.Username(), password)
+	}
+	return client.Do(req)
+}
+
+func fetchURL(ctx context.Context, u *url.URL, dest string, result *FetchResult, userAgent string, client *http.Client) error {
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
 		return fmt.Errorf("unsupported scheme %s", u.Scheme)
@@ -196,8 +245,7 @@ func fetchURL(ctx context.Context, u *url.URL, dest string, result *FetchResult,
 	subCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
 
-	header := http.Header{"User-Agent": []string{userAgent}}
-	resp, err := clashHttp.HttpRequest(subCtx, u.String(), http.MethodGet, header, nil, options...)
+	resp, err := fetchRequest(subCtx, client, u, userAgent)
 	if err != nil {
 		return fmt.Errorf("http request: %w", err)
 	}
@@ -281,14 +329,60 @@ func parseUserinfo(header string, result *FetchResult) {
 	}
 }
 
-func prefetchProviders(ctx context.Context, token int32, cfg *config.RawConfig, userAgent string, options []clashHttp.Option) {
+// 规则集按自身更新间隔复用；来源和解析选项有变化时重新下载，节点订阅始终刷新。
+func seedRuleProviderCache(workDir string, cfg *config.RawConfig) {
+	previousDir := P.Join(workDir, "previous")
+	defer os.RemoveAll(previousDir)
+	raw, err := os.ReadFile(P.Join(previousDir, "config.yaml"))
+	if err != nil {
+		return
+	}
+	previous, err := config.UnmarshalRawConfig(raw)
+	if err != nil {
+		return
+	}
+	reused := 0
+	for name, rule := range cfg.RuleProvider {
+		if !reflect.DeepEqual(rule, previous.RuleProvider[name]) {
+			continue
+		}
+		seconds, err := strconv.ParseInt(fmt.Sprint(rule["interval"]), 10, 64)
+		if err != nil || seconds <= 0 {
+			continue
+		}
+		source := providerCachePath(P.Join(previousDir, "providers"), "rules", rule)
+		info, err := os.Stat(source)
+		if err != nil || !info.Mode().IsRegular() || time.Since(info.ModTime()).Seconds() >= float64(seconds) {
+			continue
+		}
+		dest := providerCachePath(P.Join(workDir, "providers"), "rules", rule)
+		file, err := os.Open(source)
+		if err != nil {
+			continue
+		}
+		if err = os.MkdirAll(P.Dir(dest), 0700); err == nil {
+			_, err = writeFileAtomic(dest, file)
+		}
+		file.Close()
+		if err == nil {
+			os.Chtimes(dest, info.ModTime(), info.ModTime())
+			reused++
+		}
+	}
+	log.Infoln("Reused %d unexpired rule provider caches", reused)
+}
+
+func prefetchProviders(ctx context.Context, token int32, cfg *config.RawConfig, userAgent string, client *http.Client) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	type item struct {
 		key  string
 		url  string
 		dest string
+		rule map[string]any
 	}
 	var items []item
-	forEachProviders(cfg, func(_, _ int, key string, provider map[string]any, _ string) {
+	forEachProviders(cfg, func(_, _ int, key string, provider map[string]any, kind string) {
 		vehicle, _ := provider["type"].(string)
 		urlStr, _ := provider["url"].(string)
 		dest, _ := provider["path"].(string)
@@ -298,13 +392,18 @@ func prefetchProviders(ctx context.Context, token int32, cfg *config.RawConfig, 
 		if _, err := os.Stat(dest); err == nil {
 			return
 		}
-		items = append(items, item{key: key, url: urlStr, dest: dest})
+		it := item{key: key, url: urlStr, dest: dest}
+		if kind == "rules" {
+			it.rule = provider
+		}
+		items = append(items, it)
 	})
 
 	total := len(items)
 	if total == 0 {
-		return
+		return nil
 	}
+	started := time.Now()
 	setProgress(token, FetchProgress{
 		Action:      "FetchProviders",
 		Args:        []string{items[0].key},
@@ -314,6 +413,8 @@ func prefetchProviders(ctx context.Context, token int32, cfg *config.RawConfig, 
 
 	var done atomic.Int32
 	var wg sync.WaitGroup
+	var errorMu sync.Mutex
+	var firstError error
 	sem := make(chan struct{}, prefetchConcurrency)
 	for _, it := range items {
 		if ctx.Err() != nil {
@@ -327,8 +428,20 @@ func prefetchProviders(ctx context.Context, token int32, cfg *config.RawConfig, 
 			if ctx.Err() != nil {
 				return
 			}
-			if u, err := url.Parse(it.url); err == nil {
-				_ = fetchProvider(ctx, u, it.dest, userAgent, options)
+			u, err := url.Parse(it.url)
+			if err == nil {
+				err = fetchProvider(ctx, u, it.dest, userAgent, client)
+			}
+			if err != nil {
+				log.Warnln("Prefetch provider %s failed: %v", it.key, err)
+				errorMu.Lock()
+				if firstError == nil {
+					firstError = fmt.Errorf("prefetch provider %s: %w", it.key, err)
+					cancel()
+				}
+				errorMu.Unlock()
+			} else if it.rule != nil && ctx.Err() == nil {
+				warmRuleProvider(it.key, it.rule)
 			}
 			setProgress(token, FetchProgress{
 				Action:      "FetchProviders",
@@ -339,6 +452,45 @@ func prefetchProviders(ctx context.Context, token int32, cfg *config.RawConfig, 
 		}(it)
 	}
 	wg.Wait()
+	log.Infoln("Provider prefetch complete: %d providers in %dms", total, time.Since(started).Milliseconds())
+	return firstError
+}
+
+func warmRuleProviders(ctx context.Context, cfg *config.RawConfig) {
+	for name, rule := range cfg.RuleProvider {
+		if ctx.Err() != nil {
+			return
+		}
+		warmRuleProvider(name, rule)
+	}
+}
+
+func warmRuleProvider(name string, rule map[string]any) {
+	defer func() {
+		if err := recover(); err != nil {
+			log.Debugln("Provider %s compiled cache preparation panic: %v", name, err)
+		}
+	}()
+	if kind, _ := rule["type"].(string); kind != "http" {
+		return
+	}
+	behaviorText, _ := rule["behavior"].(string)
+	behavior, err := PProvider.ParseBehavior(behaviorText)
+	if err != nil || behavior == PProvider.Classical {
+		return
+	}
+	format := PProvider.YamlRule
+	if text, _ := rule["format"].(string); text != "" {
+		format, err = PProvider.ParseRuleFormat(text)
+		if err != nil {
+			return
+		}
+	}
+	url, _ := rule["url"].(string)
+	path, _ := rule["path"].(string)
+	if err := RP.WarmCompiledRuleCache(name, url, path, behavior, format); err != nil {
+		log.Debugln("Provider %s compiled cache preparation skipped: %v", name, err)
+	}
 }
 
 func writeFileAtomic(dest string, src io.Reader) (int64, error) {
@@ -374,11 +526,10 @@ func writeFileAtomic(dest string, src io.Reader) (int64, error) {
 	return n, nil
 }
 
-func fetchProvider(ctx context.Context, u *url.URL, dest string, userAgent string, options []clashHttp.Option) error {
+func fetchProvider(ctx context.Context, u *url.URL, dest string, userAgent string, client *http.Client) error {
 	subCtx, cancel := context.WithTimeout(ctx, fetchTimeout)
 	defer cancel()
-	header := http.Header{"User-Agent": []string{userAgent}}
-	resp, err := clashHttp.HttpRequest(subCtx, u.String(), http.MethodGet, header, nil, options...)
+	resp, err := fetchRequest(subCtx, client, u, userAgent)
 	if err != nil {
 		return err
 	}
@@ -389,58 +540,12 @@ func fetchProvider(ctx context.Context, u *url.URL, dest string, userAgent strin
 	if err := os.MkdirAll(path.Dir(dest), 0700); err != nil {
 		return err
 	}
-	_, err = writeFileAtomic(dest, resp.Body)
-	return err
-}
-
-// HttpRequest 的 Transport 不读代理环境变量，所以经代理下载只能换拨号器，用 HTTP CONNECT 建隧道。
-type connectDialer struct {
-	proxyAddr string
-}
-
-func (d connectDialer) DialContext(ctx context.Context, _, address string) (net.Conn, error) {
-	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "tcp", d.proxyAddr)
-	if err != nil {
-		return nil, err
-	}
-	// 握手期间取消或超时就关闭连接，阻塞的读写随之返回。
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	err = connectHandshake(conn, address)
-	if !stop() {
-		return nil, ctx.Err()
-	}
-	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	return conn, nil
-}
-
-func (connectDialer) ListenPacket(context.Context, string, string, netip.AddrPort) (net.PacketConn, error) {
-	return nil, errors.New("udp is not supported by http proxy")
-}
-
-var _ Const.Dialer = connectDialer{}
-
-func connectHandshake(conn net.Conn, address string) error {
-	req := &http.Request{
-		Method: http.MethodConnect,
-		URL:    &url.URL{Opaque: address},
-		Host:   address,
-		Header: http.Header{},
-	}
-	if err := req.Write(conn); err != nil {
-		return err
-	}
-	// 隧道建立前对端不会先发数据，读取缓冲里不会多出属于隧道的字节。
-	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	n, err := writeFileAtomic(dest, resp.Body)
 	if err != nil {
 		return err
 	}
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("proxy connect: %s", resp.Status)
+	if n == 0 {
+		return errors.New("empty response body")
 	}
 	return nil
 }

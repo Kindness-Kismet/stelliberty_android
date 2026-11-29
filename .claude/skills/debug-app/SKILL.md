@@ -12,7 +12,6 @@ user_invocable: true
 - 返回 Bundle 的 `ok=true` 才算成功。
 - 改单项设置用 `settings.set` 写明确值，当前状态始终确定。
 - `proxy.list` / `select` / `test_*` 与全部 `dns.*` 需要 mihomo 在跑，未运行时返回 `ok=false, message=Proxy is not running`，属预期结果。
-- VPN 链路在真机上验证（模拟器的 VPN 授权框需要人点）；ROOT 两种模式可在有 su 的模拟器上测。
 
 ## 业务逻辑用业务指令验证
 
