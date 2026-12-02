@@ -1,5 +1,6 @@
 package com.stelliberty.android.data.repository
 
+import com.stelliberty.android.data.api.MAX_CONCURRENT_DELAY_TESTS
 import com.stelliberty.android.data.api.MihomoApiClient
 import com.stelliberty.android.data.api.MihomoWebSocket
 import com.stelliberty.android.domain.model.ConnectionsResponse
@@ -40,7 +41,7 @@ class MihomoRepositoryImpl(
 
     override val connectionState: StateFlow<Boolean> get() = webSocket.connectionState
 
-    private val delaySemaphore = Semaphore(DELAY_CONCURRENCY)
+    private val delaySemaphore = Semaphore(MAX_CONCURRENT_DELAY_TESTS)
     private val delayStateLock = Any()
     private val activeDelayTests = mutableMapOf<String, Int>()
     private var closed = false
@@ -151,8 +152,4 @@ class MihomoRepositoryImpl(
                 Result.failure(e)
             }
         }
-
-    private companion object {
-        const val DELAY_CONCURRENCY = 5
-    }
 }
