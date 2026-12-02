@@ -22,11 +22,11 @@ HTTP domain / ipcidr 规则源达到 64 KiB 时，在 `MihomoRunner` 传入的 `
 
 GeoSite succinct 匹配器在同一目录的 `geosite/` 下缓存完整域名集合、正则与关键词及规则计数；以 GeoSite 原文 SHA-256、loader 与筛选条件取键，命中时跳过原始列表解码。缓存核对版本与内容 SHA-256，总量限 16 MiB；格式与语义变化时递增 `domainMatcherCacheMagic`。
 
-GeoSite 内存列表与匹配器同样按源内容和 loader 分版本，源变更时释放旧版本；另一进程可更新共享数据库。列表加载前后核对源内容，发生变化时丢弃结果并重试一次，避免把旧列表保存到新源的缓存键下。
+GeoSite 内存列表与匹配器同样按源内容、loader 和 matcher 分版本，源变更时释放旧版本。Android / Linux 按文件身份、大小、mtime、ctime 及同步读取的 inotify 变更事件复用源摘要，仅版本变化时重算 SHA-256；监听不可用和其他平台保持内容校验。哈希和列表加载前后核对文件版本，变化时丢弃结果并重试一次，避免将旧列表写入新版本缓存。
 
 `DomainSetBuilder` 的普通 ASCII 域名直接校验并反转，复杂通配符与 Unicode 使用原语法；匹配集合的二进制读写使用整段数组，格式与 MRS 保持一致。
 
-配置应用期间通过 `PauseAutoHealthChecks` 等待自动测速，配置与规则加载完成后恢复；手动测速即时执行。
+配置解析与应用通过可嵌套的 `DeferAutoHealthChecks` 延后新的自动测速，provider 取消时立即退出等待；已开始的测速和手动测速继续运行。启动与运行时重载覆盖解析至应用结束，避免旧测速的网络耗时阻塞重载。
 
 `prebuild.py` 首次下载最新稳定版 Go 到 `build/go/` 并校验官方 SHA256，日常构建离线复用；`--refresh-go` 检查更新，本地与发布工作流共用这套流程。`go.mod` 的兼容级别不能当作实际编译器版本。
 

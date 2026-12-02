@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/metacubex/mihomo/adapter/outboundgroup"
+	"github.com/metacubex/mihomo/adapter/provider"
 	Const "github.com/metacubex/mihomo/constant"
 	"github.com/metacubex/mihomo/hub/executor"
 	"github.com/metacubex/mihomo/log"
@@ -36,6 +37,8 @@ func loadRuntimeConfig(configFile, transformPath, ageSecretKey string) ([]byte, 
 }
 
 func reloadRuntimeConfig(load func() ([]byte, error)) error {
+	resumeHealthChecks := provider.DeferAutoHealthChecks()
+	defer resumeHealthChecks()
 	started := time.Now()
 	raw, err := load()
 	if err != nil {

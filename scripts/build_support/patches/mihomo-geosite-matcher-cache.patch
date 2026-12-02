@@ -272,24 +272,22 @@ index dd5b45bf..e6e221c8 100644
  	matchers strmatcher.IndexMatcher
  	count    int
 diff --git a/component/geodata/utils.go b/component/geodata/utils.go
-index ee7946a6..2b75f02d 100644
+index ee7946a6..25b3addf 100644
 --- a/component/geodata/utils.go
 +++ b/component/geodata/utils.go
-@@ -1,8 +1,13 @@
+@@ -1,8 +1,11 @@
  package geodata
  
  import (
 +	"crypto/sha256"
 +	"errors"
  	"fmt"
-+	"io"
-+	"os"
  	"strings"
 +	"sync"
  
  	"github.com/metacubex/mihomo/common/singleflight"
  	"github.com/metacubex/mihomo/component/geodata/router"
-@@ -94,63 +99,134 @@ func LoadGeoSiteMatcher(countryCode string) (router.DomainMatcher, error) {
+@@ -94,63 +97,119 @@ func LoadGeoSiteMatcher(countryCode string) (router.DomainMatcher, error) {
  	if !attrs.IsEmpty() {
  		matcherName += "@" + attrs.String()
  	}
@@ -297,6 +295,11 @@ index ee7946a6..2b75f02d 100644
 -		log.Infoln("Load GeoSite rule: %s", matcherName)
 -		domains, err, shared := loadGeoSiteMatcherListSF.Do(listName, func() ([]*router.Domain, error) {
 -			geoLoader, err := GetGeoDataLoader(geoLoaderName)
+-			if err != nil {
+-				return nil, err
+-			}
+-			return geoLoader.LoadGeoSite(listName)
+-		})
 +	matcher, err := loadGeoSiteMatcher(listName, matcherName, countryCode, attrs)
 +	if err != nil {
 +		return nil, err
@@ -316,60 +319,42 @@ index ee7946a6..2b75f02d 100644
 +	geoSiteCacheVersionMu.Lock()
 +	defer geoSiteCacheVersionMu.Unlock()
 +	if geoSiteCacheSourceKey != sourceKey {
-+		ClearGeoSiteCache()
++		loadGeoSiteMatcherListSF.Reset()
++		loadGeoSiteMatcherSF.Reset()
 +		geoSiteCacheSourceKey = sourceKey
 +	}
 +}
 +
 +func loadGeoSiteMatcher(listName, matcherName, countryCode string, attrs *AttributeList) (router.DomainMatcher, error) {
 +	for attempt := 0; attempt < 2; attempt++ {
-+		cacheKey, sourceKey, cacheAvailable := geoSiteMatcherCacheKey(matcherName)
-+		matcherFlightKey, listFlightKey := matcherName, listName
-+		if cacheAvailable {
-+			useGeoSiteCacheSource(sourceKey)
-+			matcherFlightKey = fmt.Sprintf("%x", cacheKey)
-+			listFlightKey = sourceKey + "\x00" + listName
++		loaderName, matcherType := geoLoaderName, geoSiteMatcher
++		source, err := currentGeoSiteSource()
++		if errors.Is(err, errGeoSiteChanged) {
++			continue
 +		}
+ 		if err != nil {
+-			if !shared {
+-				loadGeoSiteMatcherListSF.Forget(listName) // don't store the error result
+-			}
+ 			return nil, err
+ 		}
+-
+-		if attrs.IsEmpty() {
+-			if strings.Contains(countryCode, "@") {
+-				log.Warnln("empty attribute list: %s", countryCode)
++		sourceKey := fmt.Sprintf("%x\x00%s\x00%s", source.hash, loaderName, matcherType)
++		cacheKey := sha256.Sum256([]byte(sourceKey + "\x00" + matcherName))
++		cacheAvailable := matcherType == "succinct" && router.DomainMatcherCacheEnabled()
++		useGeoSiteCacheSource(sourceKey)
++		matcherFlightKey := fmt.Sprintf("%x", cacheKey)
++		listFlightKey := sourceKey + "\x00" + listName
 +		matcher, err, shared := loadGeoSiteMatcherSF.Do(matcherFlightKey, func() (router.DomainMatcher, error) {
 +			log.Infoln("Load GeoSite rule: %s", matcherName)
 +			if cacheAvailable {
 +				if cached := router.LoadGeoSiteMatcherCache(cacheKey); cached != nil {
 +					return cached, nil
 +				}
-+			}
-+			domains, err, shared := loadGeoSiteMatcherListSF.Do(listFlightKey, func() ([]*router.Domain, error) {
-+				geoLoader, err := GetGeoDataLoader(geoLoaderName)
-+				if err != nil {
-+					return nil, err
-+				}
-+				return geoLoader.LoadGeoSite(listName)
-+			})
- 			if err != nil {
-+				if !shared {
-+					loadGeoSiteMatcherListSF.Forget(listFlightKey) // don't store the error result
-+				}
- 				return nil, err
  			}
--			return geoLoader.LoadGeoSite(listName)
--		})
--		if err != nil {
--			if !shared {
--				loadGeoSiteMatcherListSF.Forget(listName) // don't store the error result
-+			// 共享数据库可由另一进程更新，旧列表与新版本的缓存键不能混用。
-+			if cacheAvailable {
-+				currentKey, _, available := geoSiteMatcherCacheKey(matcherName)
-+				if !available || currentKey != cacheKey {
-+					loadGeoSiteMatcherListSF.Forget(listFlightKey)
-+					return nil, errGeoSiteChanged
-+				}
- 			}
--			return nil, err
--		}
- 
--		if attrs.IsEmpty() {
--			if strings.Contains(countryCode, "@") {
--				log.Warnln("empty attribute list: %s", countryCode)
--			}
 -		} else {
 -			filteredDomains := make([]*router.Domain, 0, len(domains))
 -			hasAttrMatched := false
@@ -377,6 +362,28 @@ index ee7946a6..2b75f02d 100644
 -				if attrs.Match(domain) {
 -					hasAttrMatched = true
 -					filteredDomains = append(filteredDomains, domain)
++			domains, err, shared := loadGeoSiteMatcherListSF.Do(listFlightKey, func() ([]*router.Domain, error) {
++				geoLoader, err := GetGeoDataLoader(loaderName)
++				if err != nil {
++					return nil, err
+ 				}
++				return geoLoader.LoadGeoSite(listName)
++			})
++			if err != nil {
++				if !shared {
++					loadGeoSiteMatcherListSF.Forget(listFlightKey) // don't store the error result
++				}
++				return nil, err
+ 			}
+-			if !hasAttrMatched {
+-				log.Warnln("attribute match no rule: geosite: %s", countryCode)
++			// 共享数据库可由另一进程更新，旧列表与新版本的缓存键不能混用。
++			current, err := currentGeoSiteSource()
++			if err != nil || current.hash != source.hash {
++				loadGeoSiteMatcherListSF.Forget(listFlightKey)
++				return nil, errGeoSiteChanged
++			}
++
 +			if attrs.IsEmpty() {
 +				if strings.Contains(countryCode, "@") {
 +					log.Warnln("empty attribute list: %s", countryCode)
@@ -389,34 +396,15 @@ index ee7946a6..2b75f02d 100644
 +						hasAttrMatched = true
 +						filteredDomains = append(filteredDomains, domain)
 +					}
- 				}
++				}
 +				if !hasAttrMatched {
 +					log.Warnln("attribute match no rule: geosite: %s", countryCode)
 +				}
 +				domains = filteredDomains
  			}
--			if !hasAttrMatched {
--				log.Warnln("attribute match no rule: geosite: %s", countryCode)
-+
-+			/**
-+			linear: linear algorithm
-+			matcher, err := router.NewDomainMatcher(domains)
-+			mph：minimal perfect hash algorithm
-+			*/
-+			if geoSiteMatcher == "mph" {
-+				return router.NewMphMatcherGroup(domains)
-+			} else if cacheAvailable {
-+				return router.NewGeoSiteMatcherGroup(domains, cacheKey)
-+			} else {
-+				return router.NewSuccinctMatcherGroup(domains)
- 			}
 -			domains = filteredDomains
-+		})
-+		if errors.Is(err, errGeoSiteChanged) {
-+			loadGeoSiteMatcherSF.Forget(matcherFlightKey)
-+			continue
- 		}
--
+-		}
+ 
 -		/**
 -		linear: linear algorithm
 -		matcher, err := router.NewDomainMatcher(domains)
@@ -426,45 +414,232 @@ index ee7946a6..2b75f02d 100644
 -			return router.NewMphMatcherGroup(domains)
 -		} else {
 -			return router.NewSuccinctMatcherGroup(domains)
++			/**
++			linear: linear algorithm
++			matcher, err := router.NewDomainMatcher(domains)
++			mph：minimal perfect hash algorithm
++			*/
++			if matcherType == "mph" {
++				return router.NewMphMatcherGroup(domains)
++			} else if cacheAvailable {
++				return router.NewGeoSiteMatcherGroup(domains, cacheKey)
++			} else {
++				return router.NewSuccinctMatcherGroup(domains)
++			}
++		})
++		if errors.Is(err, errGeoSiteChanged) {
++			loadGeoSiteMatcherSF.Forget(matcherFlightKey)
++			continue
+ 		}
+-	})
+-	if err != nil {
+-		if !shared {
+-			loadGeoSiteMatcherSF.Forget(matcherName) // don't store the error result
 +		if err != nil {
 +			if !shared {
 +				loadGeoSiteMatcherSF.Forget(matcherFlightKey) // don't store the error result
 +			}
 +			return nil, err
  		}
--	})
-+		return matcher, nil
-+	}
-+	return nil, errGeoSiteChanged
-+}
-+
-+// 完整数据内容与筛选条件共同取键，命中后直接恢复匹配器，跳过原始域名列表的解码。
-+func geoSiteMatcherCacheKey(name string) ([sha256.Size]byte, string, bool) {
-+	var key [sha256.Size]byte
-+	if geoSiteMatcher != "succinct" || !router.DomainMatcherCacheEnabled() {
-+		return key, "", false
-+	}
-+	file, err := os.Open(C.Path.GeoSite())
- 	if err != nil {
--		if !shared {
--			loadGeoSiteMatcherSF.Forget(matcherName) // don't store the error result
--		}
 -		return nil, err
-+		return key, "", false
++		return matcher, nil
  	}
 -	if not {
 -		matcher = router.NewNotDomainMatcherGroup(matcher)
-+	defer file.Close()
-+	hash := sha256.New()
-+	if _, err := io.Copy(hash, file); err != nil {
-+		return key, "", false
- 	}
+-	}
 -
 -	return matcher, nil
-+	sourceKey := fmt.Sprintf("%x\x00%s", hash.Sum(nil), geoLoaderName)
-+	hash.Write([]byte("\x00" + geoLoaderName + "\x00" + name))
-+	copy(key[:], hash.Sum(nil))
-+	return key, sourceKey, true
++	return nil, errGeoSiteChanged
  }
  
  var loadGeoIPMatcherSF = singleflight.Group[router.IPMatcher]{StoreResult: true}
+@@ -193,6 +252,10 @@ func LoadGeoIPMatcher(country string) (router.IPMatcher, error) {
+ }
+ 
+ func ClearGeoSiteCache() {
++	geoSiteCacheVersionMu.Lock()
++	defer geoSiteCacheVersionMu.Unlock()
++	geoSiteSourceSnapshot.Store(nil)
++	geoSiteCacheSourceKey = ""
+ 	loadGeoSiteMatcherListSF.Reset()
+ 	loadGeoSiteMatcherSF.Reset()
+ }
+diff --git a/component/geodata/source_cache.go b/component/geodata/source_cache.go
+new file mode 100644
+--- /dev/null
++++ b/component/geodata/source_cache.go
+@@ -0,0 +1,86 @@
++package geodata
++
++import (
++	"crypto/sha256"
++	"io"
++	"os"
++	"sync"
++	"sync/atomic"
++
++	C "github.com/metacubex/mihomo/constant"
++)
++
++type geoSiteSource struct {
++	home    string
++	path    string
++	info    os.FileInfo
++	hash    [sha256.Size]byte
++	version uint64
++}
++
++var geoSiteSourceSnapshot atomic.Pointer[geoSiteSource]
++var geoSiteSourceMu sync.Mutex
++
++// 稳定文件只检查版本；共享数据库发生原地写入或替换时才重新计算内容摘要。
++func currentGeoSiteSource() (*geoSiteSource, error) {
++	home := C.Path.HomeDir()
++	previous := geoSiteSourceSnapshot.Load()
++	path := ""
++	if previous != nil && previous.home == home {
++		path = previous.path
++	} else {
++		path = C.Path.GeoSite()
++	}
++	info, err := os.Stat(path)
++	if err != nil {
++		return nil, err
++	}
++	version, reliable := geoSiteChangeVersion(path, info)
++	if reusableGeoSiteSource(previous, path, info, version, reliable) {
++		return previous, nil
++	}
++
++	geoSiteSourceMu.Lock()
++	defer geoSiteSourceMu.Unlock()
++	if previous = geoSiteSourceSnapshot.Load(); reusableGeoSiteSource(previous, path, info, version, reliable) {
++		return previous, nil
++	}
++	file, err := os.Open(path)
++	if err != nil {
++		return nil, err
++	}
++	defer file.Close()
++	before, err := file.Stat()
++	if err != nil {
++		return nil, err
++	}
++	hash := sha256.New()
++	if _, err := io.Copy(hash, file); err != nil {
++		return nil, err
++	}
++	after, err := os.Stat(path)
++	if err != nil {
++		return nil, err
++	}
++	currentVersion, currentReliable := geoSiteChangeVersion(path, after)
++	if !sameGeoSiteFile(before, after) || version != currentVersion || reliable != currentReliable {
++		return nil, errGeoSiteChanged
++	}
++	source := &geoSiteSource{home: home, path: path, info: after, version: currentVersion}
++	copy(source.hash[:], hash.Sum(nil))
++	geoSiteSourceSnapshot.Store(source)
++	return source, nil
++}
++
++func reusableGeoSiteSource(previous *geoSiteSource, path string, info os.FileInfo, version uint64, reliable bool) bool {
++	return reliable && previous != nil && previous.path == path && previous.version == version && sameGeoSiteFile(previous.info, info)
++}
++
++func sameGeoSiteFile(left, right os.FileInfo) bool {
++	if !os.SameFile(left, right) || left.Size() != right.Size() || !left.ModTime().Equal(right.ModTime()) {
++		return false
++	}
++	leftSec, leftNsec, leftKnown := geoSiteChangeTime(left)
++	rightSec, rightNsec, rightKnown := geoSiteChangeTime(right)
++	return leftKnown == rightKnown && leftSec == rightSec && leftNsec == rightNsec
++}
+diff --git a/component/geodata/source_cache_linux.go b/component/geodata/source_cache_linux.go
+new file mode 100644
+--- /dev/null
++++ b/component/geodata/source_cache_linux.go
+@@ -0,0 +1,64 @@
++//go:build linux
++
++package geodata
++
++import (
++	"os"
++	"sync"
++	"syscall"
++
++	"golang.org/x/sys/unix"
++)
++
++var geoSiteWatch = struct {
++	sync.Mutex
++	fd      int
++	path    string
++	info    os.FileInfo
++	version uint64
++}{fd: -1}
++
++// 同一时钟粒度内的写入可能不改变时间戳，读取内核事件队列补足版本判断。
++func geoSiteChangeVersion(path string, info os.FileInfo) (uint64, bool) {
++	geoSiteWatch.Lock()
++	defer geoSiteWatch.Unlock()
++	if geoSiteWatch.fd < 0 || geoSiteWatch.path != path || !os.SameFile(geoSiteWatch.info, info) {
++		if geoSiteWatch.fd >= 0 {
++			unix.Close(geoSiteWatch.fd)
++			geoSiteWatch.fd = -1
++		}
++		fd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
++		if err != nil {
++			return geoSiteWatch.version, false
++		}
++		if _, err := unix.InotifyAddWatch(fd, path, unix.IN_MODIFY|unix.IN_ATTRIB|unix.IN_MOVE_SELF|unix.IN_DELETE_SELF); err != nil {
++			unix.Close(fd)
++			return geoSiteWatch.version, false
++		}
++		geoSiteWatch.fd, geoSiteWatch.path, geoSiteWatch.info = fd, path, info
++		geoSiteWatch.version++
++	}
++	var events [4096]byte
++	for {
++		n, err := unix.Read(geoSiteWatch.fd, events[:])
++		if n > 0 {
++			geoSiteWatch.version++
++		}
++		if err == unix.EAGAIN {
++			return geoSiteWatch.version, true
++		}
++		if err == unix.EINTR {
++			continue
++		}
++		if err != nil || n == 0 {
++			unix.Close(geoSiteWatch.fd)
++			geoSiteWatch.fd = -1
++			return geoSiteWatch.version, false
++		}
++	}
++}
++
++func geoSiteChangeTime(info os.FileInfo) (int64, int64, bool) {
++	stat := info.Sys().(*syscall.Stat_t)
++	return int64(stat.Ctim.Sec), int64(stat.Ctim.Nsec), true
++}
+diff --git a/component/geodata/source_cache_other.go b/component/geodata/source_cache_other.go
+new file mode 100644
+--- /dev/null
++++ b/component/geodata/source_cache_other.go
+@@ -0,0 +1,14 @@
++//go:build !linux
++
++package geodata
++
++import "os"
++
++// 无内核变更事件时保持内容校验，避免同一时间戳内的写入复用旧摘要。
++func geoSiteChangeVersion(string, os.FileInfo) (uint64, bool) {
++	return 0, false
++}
++
++func geoSiteChangeTime(os.FileInfo) (int64, int64, bool) {
++	return 0, 0, false
++}

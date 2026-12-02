@@ -36,6 +36,9 @@ import io.ktor.serialization.kotlinx.json.json
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import okhttp3.Dispatcher
+
+internal const val MAX_CONCURRENT_DELAY_TESTS = 5
 
 class MihomoApiClient(
     private val baseUrl: String = "http://127.0.0.1:9090",
@@ -48,7 +51,13 @@ class MihomoApiClient(
     }
 
     private val client = HttpClient(OkHttp) {
-        engine { config { proxy(java.net.Proxy.NO_PROXY) } }
+        engine {
+            config {
+                proxy(java.net.Proxy.NO_PROXY)
+                // 测速和切换节点共用内核地址，给测速单独计入名额，保留控制请求的并发容量。
+                dispatcher(Dispatcher().apply { maxRequestsPerHost += MAX_CONCURRENT_DELAY_TESTS })
+            }
+        }
         install(ContentNegotiation) {
             json(json)
         }
