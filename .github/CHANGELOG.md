@@ -1,19 +1,17 @@
-- Improved subscription import, rule loading, and ROOT startup speed
-- Added proxy mode selection before individual subscription updates
-- Changed active subscription updates to reload without restarting the core or tunnel
-- Fixed overlapping subscription progress dialogs
-- Fixed subscription downloads through system HTTP proxies
-- Fixed subscription and override downloads falling back to direct connections when the running core is unavailable
-- Changed ROOT sessions to use the new core after app upgrades
-- Fixed proxy sessions not recovering after background process termination
+- Updated mihomo to v1.19.34 with support for Snell v6 and multi-user Shadowsocks listeners
+- Fixed imports of encrypted proxy providers that use the subscription's age key
+- Fixed HTTP Upgrade transport settings being lost when importing proxy links
+- Fixed data loss when an HTTP proxy sends tunnel data with its CONNECT response
+- Sped up GeoSite rule loading when the database is unchanged
+- Fixed configuration reloads waiting for ongoing automatic health checks
+- Fixed slow node switching during latency tests
 
 ---
 
-- 优化订阅导入、规则加载与 ROOT 启动速度
-- 新增单条订阅更新前选择代理模式
-- 当前订阅更新后改为直接重载，保留核心进程与隧道
-- 修复订阅操作进度弹窗重叠
-- 修复通过系统 HTTP 代理下载订阅失败
-- 修复运行中的核心不可用时，订阅与覆写下载回退到直连
-- 调整 ROOT 会话在应用升级后切换至新版核心
-- 修复后台进程被清理后代理会话未恢复
+- 更新 mihomo 至 v1.19.34，新增 Snell v6 和 Shadowsocks 入站多用户支持
+- 修复使用订阅的 age 密钥时无法导入加密代理集的问题
+- 修复导入代理分享链接时丢失 HTTP Upgrade 传输设置的问题
+- 修复 HTTP 代理随 CONNECT 响应一并发送的隧道数据丢失的问题
+- 加快 GeoSite 数据库未变化时的规则加载
+- 修复重载配置时等待自动健康检查结束的问题
+- 修复测速期间切换节点迟缓的问题
