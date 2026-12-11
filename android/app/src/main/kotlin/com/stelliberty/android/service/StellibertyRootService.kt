@@ -243,8 +243,9 @@ class StellibertyRootService : Service() {
                         }
 
                         Submode.Tproxy -> {
-                            !shouldReapplyOnAttach(storage) { RootTproxyApplier.rulesPresent(appUid, ipv6Enabled) } ||
-                                applyTproxyRules(storage)
+                            val ifaces = configuredTetherInterfaces(storage)
+                            !shouldReapplyOnAttach(storage) { RootTproxyApplier.rulesPresent(appUid, ifaces, ipv6Enabled) } ||
+                                applyTproxyRules(storage, ifaces)
                         }
                     }
                     val dnsApplied = routingApplied && startDnsCoordinator(storage, appUid, submode)
@@ -451,15 +452,20 @@ class StellibertyRootService : Service() {
         }
     }
 
-    private suspend fun applyTproxyRules(storage: PlatformStorage): Boolean {
-        val appUid = applicationInfo.uid
-        val ifaces = RootTetherHijacker.parseInterfaces(
+    private fun configuredTetherInterfaces(storage: PlatformStorage): List<String> =
+        RootTetherHijacker.parseInterfaces(
             storage.getString(StorageKeys.ROOT_TETHER_IFACES, RootTetherHijacker.DEFAULT_IFACES)
         )
+
+    private suspend fun applyTproxyRules(
+        storage: PlatformStorage,
+        tetherIfaces: List<String> = configuredTetherInterfaces(storage),
+    ): Boolean {
+        val appUid = applicationInfo.uid
         val proxyMode = AppProxyMode.parse(storage.getString(StorageKeys.APP_PROXY_MODE, ""))
         val selectedUids = resolveProxyUids(storage)
         val ipv6Enabled = storage.getString(StorageKeys.VPN_ALLOW_IPV6, "false") == "true"
-        return RootTproxyApplier.apply(appUid, selectedUids, proxyMode, ifaces, ipv6Enabled)
+        return RootTproxyApplier.apply(appUid, selectedUids, proxyMode, tetherIfaces, ipv6Enabled)
     }
 
     private suspend fun startDnsCoordinator(

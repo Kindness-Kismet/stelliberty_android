@@ -27,7 +27,26 @@ object RootTproxyApplier {
 
     private fun tag(label: String): String = "-m comment --comment \"$COMMENT_TAG_PREFIX$label\""
 
-    private val unmarkedLoopbackReturn = "-i lo -m mark ! --mark $MARK/$MASK -j RETURN ${tag("pre-unmarked-loopback")}"
+    // 回环入口只接管 OUTPUT 打标的流量，热点匹配不能覆盖 lo。
+    private fun preroutingJumps(tetherIfaces: List<String>): List<String> = buildList {
+        add("-i lo -m mark --mark $MARK/$MASK -j $CHAIN_PRE")
+        for (iface in tetherIfaces) {
+            val matchesLoopback = if (iface.endsWith('+')) "lo".startsWith(iface.dropLast(1)) else iface == "lo"
+            if (!matchesLoopback) add("-i ${RootHelper.escapeShellSingleQuoted(iface)} -j $CHAIN_PRE")
+        }
+    }
+
+    private fun listPreroutingJumps(ipt: String): String =
+        "$ipt -t mangle -S PREROUTING 2>/dev/null | grep ' -j $CHAIN_PRE\$'"
+
+    private fun tproxyTargets(ipt: String): List<String> {
+        val onIp = if (ipt == IPT4) "127.0.0.1" else "::1"
+        val suffix = if (ipt == IPT4) "" else "-v6"
+        return listOf("tcp", "udp").map { proto ->
+            "-p $proto -j TPROXY --on-ip $onIp --on-port $TPROXY_PORT " +
+                "--tproxy-mark $MARK/$MASK ${tag("pre-tproxy-$proto$suffix")}"
+        }
+    }
 
     fun probeTproxySupport(): Boolean = RootTetherHijacker.probeTproxySupport()
 
@@ -52,15 +71,17 @@ object RootTproxyApplier {
     }
 
     // 重连时用它判断规则是否还齐全，齐全就跳过重装。规则可能被第三方模块清掉，所以不能假定还在。
-    fun rulesPresent(appUid: Int, ipv6Enabled: Boolean): Boolean {
+    fun rulesPresent(appUid: Int, tetherIfaces: List<String>, ipv6Enabled: Boolean): Boolean {
         val w = RootTetherHijacker.IPT_WAIT_SECONDS
+        val jumps = preroutingJumps(tetherIfaces)
         val script = buildString {
             appendLine("#!/system/bin/sh")
             appendLine("set -e")
             for (ipt in if (ipv6Enabled) TABLES else V4_ONLY_TABLES) {
-                appendLine("$ipt -t mangle -C PREROUTING -j $CHAIN_PRE")
+                for (jump in jumps) appendLine("$ipt -t mangle -C PREROUTING $jump")
+                appendLine("test \"\$(${listPreroutingJumps(ipt)} | wc -l)\" -eq ${jumps.size}")
+                for (target in tproxyTargets(ipt)) appendLine("$ipt -t mangle -C $CHAIN_PRE $target")
                 appendLine("$ipt -t mangle -C OUTPUT -j $CHAIN_OUT")
-                appendLine("$ipt -t mangle -C $CHAIN_PRE $unmarkedLoopbackReturn")
                 appendLine("$ipt -t mangle -C $CHAIN_OUT -m owner --gid-owner $appUid -j RETURN ${tag("out-bypass-core")}")
             }
             appendLine("ip rule show | grep -q '^$PRIORITY:.*fwmark 0x1000000/0x1000000 lookup $TABLE'")
@@ -209,8 +230,6 @@ object RootTproxyApplier {
 
         sb.appendLine()
         sb.appendLine("# === 4. PREROUTING 主链 (intranet RETURN + LOCAL RETURN + DIVERT + TPROXY) ===")
-        // GID 仅在 OUTPUT 可查；回环入口用标记区分待代理流量与核心直连回流。
-        for (t in tables) sb.appendLine("$t -t mangle -A $CHAIN_PRE $unmarkedLoopbackReturn")
         appendIntranetReturns(sb, table = "mangle", chain = CHAIN_PRE, tagLabel = "pre-intranet", ipv6Enabled = ipv6Enabled)
         appendAddressTypeReturn(sb, IPT4, CHAIN_PRE, "LOCAL", "-4", "pre-local")
         if (ipv6Enabled) {
@@ -220,44 +239,8 @@ object RootTproxyApplier {
             sb.appendLine("$t -t mangle -A $CHAIN_PRE -p tcp -m socket -j $CHAIN_DIVERT ${tag("pre-divert-tcp")}")
             sb.appendLine("$t -t mangle -A $CHAIN_PRE -p udp -m socket -j $CHAIN_DIVERT ${tag("pre-divert-udp")}")
         }
-        for (proto in listOf("tcp", "udp")) {
-            sb.appendLine(
-                "$IPT4 -t mangle -A $CHAIN_PRE -p $proto -i lo -j TPROXY --on-ip 127.0.0.1 --on-port $TPROXY_PORT --tproxy-mark $MARK/$MASK ${
-                    tag(
-                        "pre-tproxy-lo-$proto"
-                    )
-                }"
-            )
-            if (ipv6Enabled) {
-                sb.appendLine(
-                    "$IPT6 -t mangle -A $CHAIN_PRE -p $proto -i lo -j TPROXY --on-ip ::1 --on-port $TPROXY_PORT --tproxy-mark $MARK/$MASK ${
-                        tag(
-                            "pre-tproxy-lo-$proto-v6"
-                        )
-                    } 2>/dev/null"
-                )
-            }
-        }
-        for (iface in tetherIfaces) {
-            val esc = RootHelper.escapeShellSingleQuoted(iface)
-            for (proto in listOf("tcp", "udp")) {
-                sb.appendLine(
-                    "$IPT4 -t mangle -A $CHAIN_PRE -p $proto -i $esc -j TPROXY --on-ip 127.0.0.1 --on-port $TPROXY_PORT --tproxy-mark $MARK/$MASK ${
-                        tag(
-                            "pre-tproxy-tether-$proto"
-                        )
-                    }"
-                )
-                if (ipv6Enabled) {
-                    sb.appendLine(
-                        "$IPT6 -t mangle -A $CHAIN_PRE -p $proto -i $esc -j TPROXY --on-ip ::1 --on-port $TPROXY_PORT --tproxy-mark $MARK/$MASK ${
-                            tag(
-                                "pre-tproxy-tether-$proto-v6"
-                            )
-                        } 2>/dev/null"
-                    )
-                }
-            }
+        for (t in tables) {
+            for (target in tproxyTargets(t)) sb.appendLine("$t -t mangle -A $CHAIN_PRE $target")
         }
 
         sb.appendLine()
@@ -315,8 +298,9 @@ object RootTproxyApplier {
 
         sb.appendLine()
         sb.appendLine("# === 7. 挂主链 ===")
+        val jumps = preroutingJumps(tetherIfaces)
         for (t in tables) {
-            sb.appendLine("$t -t mangle -I PREROUTING -j $CHAIN_PRE")
+            for (jump in jumps) sb.appendLine("$t -t mangle -I PREROUTING $jump")
             sb.appendLine("$t -t mangle -I OUTPUT -j $CHAIN_OUT")
         }
 
@@ -333,7 +317,10 @@ object RootTproxyApplier {
         }
         sb.appendLine("# === 卸主链 (没挂过 -D 返回非零，忽略) ===")
         for (t in TABLES) {
-            sb.appendLine("$t -t mangle -D PREROUTING -j $CHAIN_PRE 2>/dev/null")
+            sb.appendLine(
+                "${listPreroutingJumps(t)} | sed 's/^-A /-D /' | " +
+                    "while read -r rule; do $t -t mangle \$rule 2>/dev/null; done"
+            )
             sb.appendLine("$t -t mangle -D OUTPUT -j $CHAIN_OUT 2>/dev/null")
         }
         if (includeDns) RootDnsHijacker.appendTeardown(sb)
