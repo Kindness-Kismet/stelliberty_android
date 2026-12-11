@@ -27,6 +27,8 @@ object RootTproxyApplier {
 
     private fun tag(label: String): String = "-m comment --comment \"$COMMENT_TAG_PREFIX$label\""
 
+    private val unmarkedLoopbackReturn = "-i lo -m mark ! --mark $MARK/$MASK -j RETURN ${tag("pre-unmarked-loopback")}"
+
     fun probeTproxySupport(): Boolean = RootTetherHijacker.probeTproxySupport()
 
     fun apply(
@@ -58,6 +60,7 @@ object RootTproxyApplier {
             for (ipt in if (ipv6Enabled) TABLES else V4_ONLY_TABLES) {
                 appendLine("$ipt -t mangle -C PREROUTING -j $CHAIN_PRE")
                 appendLine("$ipt -t mangle -C OUTPUT -j $CHAIN_OUT")
+                appendLine("$ipt -t mangle -C $CHAIN_PRE $unmarkedLoopbackReturn")
                 appendLine("$ipt -t mangle -C $CHAIN_OUT -m owner --gid-owner $appUid -j RETURN ${tag("out-bypass-core")}")
             }
             appendLine("ip rule show | grep -q '^$PRIORITY:.*fwmark 0x1000000/0x1000000 lookup $TABLE'")
@@ -68,6 +71,55 @@ object RootTproxyApplier {
             }
         }
         val code = RootHelper.runRootScriptHeredoc(script, timeoutSeconds = w + 5L)
+        return code == 0
+    }
+
+    // 地址变化时只刷新缺少 xt_addrtype 的兜底规则，先加新地址再撤旧地址。
+    fun refreshLocalReturns(ipv6Enabled: Boolean): Boolean {
+        val script = buildString {
+            appendLine(
+                $$"""
+                set -e
+                sync_returns() {
+                    local binary=$1 chain=$2 kind=$3 label="$$COMMENT_TAG_PREFIX$4" bits=$5 rules wanted existing address
+                    rules=$("$binary" -w $${RootTetherHijacker.IPT_WAIT_SECONDS} -t mangle -S "$chain")
+                    if printf '%s\n' "$rules" | grep -Fq -- "--dst-type $kind "; then return 0; fi
+                    wanted=$(printf '%s\n' "$routes" | awk -v kind="$kind" '
+                        toupper($1) == kind && !seen[$2]++ {print $2}
+                        kind == "LOCAL" && $3 == "inet6" && $0 !~ / dadfailed( |$)/ {
+                            sub(/\/[0-9]+$/, "", $4)
+                            if (!seen[$4]++) print $4
+                        }
+                    ')
+                    existing=$(printf '%s\n' "$rules" | awk -v label="$label" '$3 == "-d" && $7 == "--comment" {gsub(/"/, "", $8); if ($8 == label) print $4}')
+                    for address in $wanted; do
+                        if ! "$binary" -w $${RootTetherHijacker.IPT_WAIT_SECONDS} -t mangle -C "$chain" -d "$address" -j RETURN -m comment --comment "$label" 2>/dev/null; then
+                            "$binary" -w $${RootTetherHijacker.IPT_WAIT_SECONDS} -t mangle -I "$chain" -d "$address" -j RETURN -m comment --comment "$label"
+                        fi
+                    done
+                    for address in $existing; do
+                        if ! printf '%s\n' "$wanted" | grep -Fxq -- "${address%/$bits}"; then
+                            "$binary" -w $${RootTetherHijacker.IPT_WAIT_SECONDS} -t mangle -D "$chain" -d "$address" -j RETURN -m comment --comment "$label"
+                        fi
+                    done
+                }
+                """.trimIndent()
+            )
+            appendLine("routes=\$(ip -4 route show table local)")
+            appendLine("sync_returns iptables $CHAIN_PRE LOCAL pre-local 32")
+            appendLine("sync_returns iptables $CHAIN_OUT LOCAL out-local 32")
+            appendLine("sync_returns iptables $CHAIN_OUT BROADCAST out-broadcast 32")
+            if (ipv6Enabled) {
+                // Android 在重复地址检测结束前已上报 IPv6 地址，此时 local 路由尚未生成。
+                appendLine("routes=\$(ip -6 route show table local)")
+                appendLine("addresses=\$(ip -6 -o addr show)")
+                appendLine("routes=\$(printf '%s\\n' \"\$routes\" \"\$addresses\")")
+                appendLine("sync_returns ip6tables $CHAIN_PRE LOCAL pre-local-v6 128")
+                appendLine("sync_returns ip6tables $CHAIN_OUT LOCAL out-local 128")
+            }
+        }
+        val code = RootHelper.runRootScriptHeredoc(script)
+        AppLogger.info(TAG, "Local destinations refreshed code=$code")
         return code == 0
     }
 
@@ -157,6 +209,8 @@ object RootTproxyApplier {
 
         sb.appendLine()
         sb.appendLine("# === 4. PREROUTING 主链 (intranet RETURN + LOCAL RETURN + DIVERT + TPROXY) ===")
+        // GID 仅在 OUTPUT 可查；回环入口用标记区分待代理流量与核心直连回流。
+        for (t in tables) sb.appendLine("$t -t mangle -A $CHAIN_PRE $unmarkedLoopbackReturn")
         appendIntranetReturns(sb, table = "mangle", chain = CHAIN_PRE, tagLabel = "pre-intranet", ipv6Enabled = ipv6Enabled)
         appendAddressTypeReturn(sb, IPT4, CHAIN_PRE, "LOCAL", "-4", "pre-local")
         if (ipv6Enabled) {

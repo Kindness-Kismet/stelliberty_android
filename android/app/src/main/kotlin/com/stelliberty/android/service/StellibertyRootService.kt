@@ -468,9 +468,9 @@ class StellibertyRootService : Service() {
         submode: Submode,
         ipv6NatSupport: Boolean? = RootDnsHijacker.probeIpv6Nat(),
     ): Boolean {
-        val ipv6Routing: ((Boolean, List<String>) -> Boolean)? = if (
-            submode == Submode.Tproxy && storage.getString(StorageKeys.VPN_ALLOW_IPV6, "false") == "true"
-        ) {
+        val tproxy = submode == Submode.Tproxy
+        val ipv6Enabled = tproxy && storage.getString(StorageKeys.VPN_ALLOW_IPV6, "false") == "true"
+        val ipv6Routing: ((Boolean, List<String>) -> Boolean)? = if (ipv6Enabled) {
             val mode = AppProxyMode.parse(storage.getString(StorageKeys.APP_PROXY_MODE, ""))
             val selectedUids = resolveProxyUids(storage)
             val refresh: (Boolean, List<String>) -> Boolean = { hasDefaultRoute, localNetworks ->
@@ -478,7 +478,10 @@ class StellibertyRootService : Service() {
             }
             refresh
         } else null
-        return dnsCoordinator.start(appUid, submode == Submode.Tproxy, ipv6Routing, ipv6NatSupport)
+        val localReturns: (() -> Boolean)? = if (tproxy) {
+            { RootTproxyApplier.refreshLocalReturns(ipv6Enabled) }
+        } else null
+        return dnsCoordinator.start(appUid, tproxy, ipv6Routing, ipv6NatSupport, localReturns)
     }
 
     private suspend fun resolveProxyUids(storage: PlatformStorage): Set<Int> {

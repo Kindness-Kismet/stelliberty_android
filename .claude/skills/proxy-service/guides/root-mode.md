@@ -22,7 +22,7 @@ ROOT 的 DNS 增强模式固定为 `redir-host`，netd 代查无法按应用区�
 
 DNS 与 TPROXY 安装脚本在清理旧规则后启用 `set -e`，关键命令失败即停止安装；Service 清理内核与规则并报告 Error。重连检查包括主链挂接、内核 GID 放行及 DNS 重定向，TPROXY 另核对策略路由，缺失时重装。
 
-内核缺少 `xt_addrtype` 时，从 local 路由表添加本机与广播地址排除；路由读取和地址解析分别赋值，任一步失败均停止安装。
+ROOT TPROXY 的回环入口只接管带本应用 TPROXY 标记的包，核心在 OUTPUT 绕过后转给本机的包不会被再次接管。内核缺少 `xt_addrtype` 时，从 local 路由表排除本机与广播地址，并纳入 IPv6 接口地址以覆盖重复地址检测期间尚未生成的 local 路由；地址快照变化时先补新规则再撤旧规则。
 
 ## iptables 锁
 
