@@ -1,0 +1,131 @@
+diff --git a/component/dialer/bind_linux.go b/component/dialer/bind_linux.go
+index 79cf735b736e9fa7655c649b77173022dccc32fc..0b2304275159d4ddaa80c42559fe7fefcdd5f479 100644
+--- a/component/dialer/bind_linux.go
++++ b/component/dialer/bind_linux.go
+@@ -9,10 +9,9 @@ import (
+ 	"golang.org/x/sys/unix"
+ )
+ 
+-func bindControl(ifaceName string) controlFn {
++func bindControl(ifaceName string, wildcard bool) controlFn {
+ 	return func(ctx context.Context, network, address string, c syscall.RawConn) (err error) {
+-		addrPort, err := netip.ParseAddrPort(address)
+-		if err == nil && !addrPort.Addr().IsGlobalUnicast() {
++		if !socketRouteApplies(address, wildcard) {
+ 			return
+ 		}
+ 
+@@ -30,13 +29,14 @@ func bindControl(ifaceName string) controlFn {
+ }
+ 
+ func bindIfaceToDialer(ifaceName string, dialer *net.Dialer, _ string, _ netip.Addr) error {
+-	addControlToDialer(dialer, bindControl(ifaceName))
++	addControlToDialer(dialer, bindControl(ifaceName, false))
+ 
+ 	return nil
+ }
+ 
+ func bindIfaceToListenConfig(ifaceName string, lc *net.ListenConfig, _, address string, rAddrPort netip.AddrPort) (string, error) {
+-	addControlToListenConfig(lc, bindControl(ifaceName))
++	// 受保护的 UDP 出站也可能先绑定通配地址，仍应遵守网卡限制。
++	addControlToListenConfig(lc, bindControl(ifaceName, SocketProtectionHook != nil))
+ 
+ 	return address, nil
+ }
+diff --git a/component/dialer/dialer.go b/component/dialer/dialer.go
+index 6a05c8bc1e5f6af0a185698a6233be1a9d310e52..60fdec46a17ca0d2068b468be403e8527c386a2b 100644
+--- a/component/dialer/dialer.go
++++ b/component/dialer/dialer.go
+@@ -132,6 +132,9 @@ func listenConfig(network, address string, rAddrPort netip.AddrPort, opt option)
+ 		if opt.routingMark != 0 {
+ 			bindMarkToListenConfig(opt.routingMark, lc, network, address)
+ 		}
++		if protect := socketProtectionControl(); protect != nil {
++			addControlToListenConfig(lc, protect)
++		}
+ 	}
+ 
+ 	return lc, address, nil
+@@ -183,6 +186,9 @@ func dialContext(ctx context.Context, network string, destination netip.Addr, po
+ 		if opt.routingMark != 0 {
+ 			bindMarkToDialer(opt.routingMark, dialer, network, destination)
+ 		}
++		if protect := socketProtectionControl(); protect != nil {
++			addControlToDialer(dialer, protect)
++		}
+ 		if opt.tfo && !DisableTFO {
+ 			return dialTFO(ctx, *dialer, network, address)
+ 		}
+@@ -212,6 +218,9 @@ func ICMPControl(destination netip.Addr) func(network, address string, conn sysc
+ 		if routingMark != 0 {
+ 			bindMarkToDialer(routingMark, dialer, network, destination)
+ 		}
++		if protect := socketProtectionControl(); protect != nil {
++			addControlToDialer(dialer, protect)
++		}
+ 		if dialer.ControlContext != nil {
+ 			return dialer.ControlContext(context.TODO(), network, address, conn)
+ 		}
+diff --git a/component/dialer/mark_linux.go b/component/dialer/mark_linux.go
+index f05e081ebf3eb8a98621a649124acde811d09b79..102b6db67ed139586c9d4f7eecfc585adfd3a02a 100644
+--- a/component/dialer/mark_linux.go
++++ b/component/dialer/mark_linux.go
+@@ -12,17 +12,16 @@ import (
+ )
+ 
+ func bindMarkToDialer(mark int, dialer *net.Dialer, _ string, _ netip.Addr) {
+-	addControlToDialer(dialer, bindMarkToControl(mark))
++	addControlToDialer(dialer, bindMarkToControl(mark, false))
+ }
+ 
+ func bindMarkToListenConfig(mark int, lc *net.ListenConfig, _, _ string) {
+-	addControlToListenConfig(lc, bindMarkToControl(mark))
++	addControlToListenConfig(lc, bindMarkToControl(mark, SocketProtectionHook != nil))
+ }
+ 
+-func bindMarkToControl(mark int) controlFn {
++func bindMarkToControl(mark int, wildcard bool) controlFn {
+ 	return func(ctx context.Context, network, address string, c syscall.RawConn) (err error) {
+-		addrPort, err := netip.ParseAddrPort(address)
+-		if err == nil && !addrPort.Addr().IsGlobalUnicast() {
++		if !socketRouteApplies(address, wildcard) {
+ 			return
+ 		}
+ 
+diff --git a/component/dialer/socket_hook.go b/component/dialer/socket_hook.go
+index f860552579f5d0e6eeee3c7cb9baeeccc33634bf..3fde3a02b0253dd0dbda301844f453ba3d945aa6 100644
+--- a/component/dialer/socket_hook.go
++++ b/component/dialer/socket_hook.go
+@@ -3,6 +3,7 @@ package dialer
+ import (
+ 	"context"
+ 	"net"
++	"net/netip"
+ 	"syscall"
+ )
+ 
+@@ -14,6 +15,24 @@ type SocketControl func(network, address string, conn syscall.RawConn) error
+ // never change type traits because it's used in CMFA
+ var DefaultSocketHook SocketControl
+ 
++// SocketProtectionHook 在网卡绑定与路由标记之后运行，保留原有控制的错误。
++var SocketProtectionHook SocketControl
++
++func socketProtectionControl() controlFn {
++	hook := SocketProtectionHook
++	if hook == nil {
++		return nil
++	}
++	return func(_ context.Context, network, address string, conn syscall.RawConn) error {
++		return hook(network, address, conn)
++	}
++}
++
++func socketRouteApplies(address string, wildcard bool) bool {
++	addrPort, err := netip.ParseAddrPort(address)
++	return err != nil || addrPort.Addr().IsGlobalUnicast() || (wildcard && addrPort.Addr().IsUnspecified())
++}
++
+ func socketHookToToDialer(dialer *net.Dialer) {
+ 	addControlToDialer(dialer, func(ctx context.Context, network, address string, c syscall.RawConn) error {
+ 		return DefaultSocketHook(network, address, c)

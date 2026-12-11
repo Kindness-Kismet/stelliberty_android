@@ -17,17 +17,19 @@
 
 ## 幂等串行
 
+`ProxyServiceController` 在分派全新启动或 attach-only 的 Intent 前先发布对应模式的 Starting。另一模式须等旧服务停止后启动；同一模式的 fresh START 仍可交给 Service 抢占 attach-only。Intent 分派失败时仅撤销自己的待启动状态。
+
 `StellibertyRootService` / `StellibertyTunService` 用 `startJob`（`@Volatile`，主线程与 IO 协程共用）守门：已有启动在进行时，新的 `ACTION_START` 直接忽略。`stopProxy` / `restartProxy` / `onRevoke` 依次等待 `startJob?.cancelAndJoin()`、`monitorJob?.cancelAndJoin()`，再停止内核；监控由启动末尾创建，必须先等启动结束才能取消到它。
 
 启动与监控在阻塞操作后、发布结果前检查 `ensureActive()`；ROOT 规则安装结果在取消检查后处理，死亡监控在清理结束后再检查，避免被取消的任务发布状态或停止接替它的服务。
 
-`ACTION_START` 会在数百毫秒内到达两次：「打开应用自动连接」发一次，[BootReceiver](../../../../android/app/src/main/kotlin/com/stelliberty/android/service/BootReceiver.kt) 收到补发的 BOOT_COMPLETED 再发一次（HyperOS 等 ROM 等进程起来后才补投广播；BootReceiver 另建 controller，与 `launchAutoConnectConsumed` 各自独立）。两条启动协程并发跑 iptables 会互抢 `/system/etc/xtables.lock`，ROOT TPROXY 下启动卡死。BootReceiver 只在 `state == Running` 时跳过（Starting 仍发送，下述抢占才能生效），去重统一由 Service 负责。
+`ACTION_START` 会在数百毫秒内到达两次：「打开应用自动连接」发一次，[BootReceiver](../../../../android/app/src/main/kotlin/com/stelliberty/android/service/BootReceiver.kt) 收到补发的 BOOT_COMPLETED 再发一次（HyperOS 等 ROM 等进程起来后才补投广播，两个入口共用 Koin 单例 Controller）。两条启动协程并发跑 iptables 会互抢 `/system/etc/xtables.lock`，ROOT TPROXY 下启动卡死。BootReceiver 只在 `state == Running` 时跳过（Starting 仍发送，下述抢占才能生效），去重统一由 Service 负责。
 
 **唯一例外：fresh START 抢占进行中的 attach-only**（cancel 后在新协程里 `join()` 等它收敛）。attach-only 失败时保持停止，fresh 请求表达「必须跑起来」；`AUTO_CONNECT_ON_LAUNCH` 关、开机自启开时，`reattachRoot` 可能先占住 startJob，抢占保证开机自启生效。attach-only 从入口到 `stopSelf()` 没有 suspend 点，`cancel()` 打断不了它，因此该分支显式检查 `isActive` 并主动让位，接替的协程得以继续。
 
 ## 停止态与模式回报
 
-**停止态一律走 `ProxyServiceBridge.markStopped(tunMode)` / `markStoppedUnlessError(tunMode)`**，终态带着刚才运行的模式（storage 存的是「用户当前选择」）。onDestroy 保留 Error：失败路径是 `updateState(Error) + stopSelf()`，随后进入 onDestroy，`markStoppedUnlessError`（CAS）让 errorMessage 保留下来，两个 Service 共用这一实现。`HomeViewModel` 的 Error 分支弹 toast（首页不渲染 errorMessage，Error 与 Stopped 外观一致），同一条只弹一次，回到 Stopped 时清除标记；发布方已经 toast 过的（如 `resolveStartSubscriptionId`，它覆盖 Tile / 通知这类无 HomeViewModel 的入口）置 `errorNotified = true`，UI 据此跳过。
+**停止态一律走 `ProxyServiceBridge.markStopped(tunMode)` / `markStoppedUnlessError(tunMode)`**，终态带着刚才运行的模式（storage 存的是「用户当前选择」）。onDestroy 保留 Error 和已接替的其它模式：两个 Service 共用 `markStoppedUnlessError`，仅结束自身模式的有效状态。`HomeViewModel` 的 Error 分支弹 toast（首页不渲染 errorMessage，Error 与 Stopped 外观一致），同一条只弹一次，回到 Stopped 时清除标记；发布方已经 toast 过的（如 `resolveStartSubscriptionId`，它覆盖 Tile / 通知这类无 HomeViewModel 的入口）置 `errorNotified = true`，UI 据此跳过。
 
 **「用户选的模式」也写入桥**：`markStopped` 覆盖「运行后停止」；冷启动尚未启动过代理、或用户在停止态改模式时，走 **`ProxyServiceBridge.setSelectedTunMode(mode)`**。调用点：`StellibertyApplication.onCreate` 在 startKoin 之后立即填一次（唯一既能拿到 storage 又早于全部读取方的位置）；系统集成页选择器、`settings.set_tun_mode`、MainActivity 的 ROOT 不可用回退各同步一次。它只改 `tunMode` 一个字段（Error 与 errorMessage 保持原样），且只在非运行态生效（运行中的 `tunMode` 表示正在跑的模式）。`HomeViewModel` 的 Stopped / Error 分支整体重建 `HomeUiState` 以清空运行期数据，要保留的字段（含 `tunMode`）逐个显式带上。
 
@@ -35,7 +37,7 @@
 
 MainActivity 回到前台先串行刷新 ROOT 权限，再调用 `verifyAndSyncState`；检测超时或执行异常保留授权缓存与所选模式，明确拒绝时仅在没有正在启停或运行的 ROOT 服务时回退 VPN。
 
-`AUTO_CONNECT_ON_LAUNCH`（设置 →「应用行为」，默认关）与开机自启是两个独立开关：BootReceiver 只在 `SERVICE_WAS_RUNNING=true` 时恢复，自动连接与上次状态无关。实现挂在 `verifyAndSyncState` 内：两者回答的都是「app 打开时代理该不该跑」，放在一处才能与 ROOT attach 路径串行（`start()` 是异步的，attach intent 发出后 bridge 仍是 Stopped）。进程外的 BootReceiver 重复投递由 Service 的幂等串行兜底。
+`AUTO_CONNECT_ON_LAUNCH`（设置 →「应用行为」，默认关）与开机自启是两个独立开关：BootReceiver 只在 `SERVICE_WAS_RUNNING=true` 时恢复，自动连接与上次状态无关。实现挂在 `verifyAndSyncState` 内：两者回答的都是「app 打开时代理该不该跑」，通过 Controller 的启动分派与 ROOT attach 串行。重复投递由 Service 的幂等串行处理。
 
 1. 每进程只消费一次（controller 是 Koin single）：冷启动触发，回前台保持现状。
 2. 静默校验走 `startableSubscriptionId()`（无副作用版），没有可用订阅时直接跳过。

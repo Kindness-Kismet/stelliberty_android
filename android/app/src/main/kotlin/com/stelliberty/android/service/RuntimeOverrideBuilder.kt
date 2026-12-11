@@ -22,6 +22,8 @@ object RuntimeOverrideBuilder {
     // VPN 模式下这个值必须和 VpnService 设的 MTU 一致：网卡底层用它算读缓冲，两边不一致或为 0 时
     // 所有读取都会失败，表现成「延迟测得出来但完全上不了网」。两边共用这个常量，谁都不要写死数字。
     internal const val VPN_TUN_MTU = 9000
+    internal const val TUN_GATEWAY6 = "fdfe:dcba:9876::1"
+    internal const val TUN_SUBNET_PREFIX6 = 126
 
     internal const val ROOT_TUN_TABLE = 2022
     internal const val ROOT_TUN_RULE_INDEX = 9000
@@ -40,6 +42,7 @@ object RuntimeOverrideBuilder {
         tunMode: TunMode,
         subscriptionMixedPort: Int?,
         tproxyForTether: Boolean = false,
+        vpnAllowIpv6: Boolean = false,
     ): File {
         val storage = PlatformStorage(context)
         val wifiRuntimeMode = storage.getString(StorageKeys.WIFI_POLICY_RUNTIME_MODE, "")
@@ -64,7 +67,7 @@ object RuntimeOverrideBuilder {
             // 默认关掉进程查找：分应用代理已经由系统和防火墙规则处理了，运行期再去翻 /proc 纯属多余开销。
             findProcessMode = userOverride.findProcessMode ?: "off",
             dns = buildDnsOverride(tunMode, userOverride.dns),
-            tun = buildTunOverride(context, tunMode, tunFd, userOverride.tun),
+            tun = buildTunOverride(context, tunMode, tunFd, userOverride.tun, vpnAllowIpv6),
             profile = ProfileOverride(storeSelected = false, storeFakeIp = true),
         )
         val file = File(ConfigGenerator.getWorkDir(context), FILE_NAME)
@@ -104,6 +107,7 @@ object RuntimeOverrideBuilder {
         tunMode: TunMode,
         tunFd: Int,
         userTun: TunOverride?,
+        vpnAllowIpv6: Boolean,
     ): TunOverride {
         if (tunMode == TunMode.RootTproxy) {
             return TunOverride(enable = false)
@@ -140,12 +144,12 @@ object RuntimeOverrideBuilder {
             exclude = null
         }
 
-        val ipv6Enabled = storage.getString(StorageKeys.VPN_ALLOW_IPV6, "false") == "true"
-        val inet6 = when {
-            isRootTun && ipv6Enabled -> listOf("fdfe:dcba:9876::1/126")
-            !isRootTun -> emptyList()
-            else -> null
+        val ipv6Enabled = if (isRootTun) {
+            storage.getString(StorageKeys.VPN_ALLOW_IPV6, "false") == "true"
+        } else {
+            vpnAllowIpv6
         }
+        val inet6 = if (ipv6Enabled) listOf("$TUN_GATEWAY6/$TUN_SUBNET_PREFIX6") else emptyList()
 
         // ROOT TUN 模式必须显式排除内网段：底层库在这一项为空时会把 0.0.0.0/0 全铺进 TUN，
         // 局域网和组播流量一起被吸走，同一个网内的设备发现、投屏、点对点直连全部失效。

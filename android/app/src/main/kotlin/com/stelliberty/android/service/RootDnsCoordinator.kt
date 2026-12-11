@@ -35,7 +35,9 @@ internal class RootDnsCoordinator(context: Context, parentScope: CoroutineScope)
     private var includeForwarded = false
     private var ipv6Nat = false
     private var previousNetworks: List<DnsNetwork>? = null
+    private var previousLocalAddresses: Set<String>? = null
     private var previousIpv6Routing: Ipv6Routing? = null
+    private var refreshLocalReturns: (() -> Boolean)? = null
     private var refreshIpv6Routing: ((Boolean, List<String>) -> Boolean)? = null
 
     @Volatile
@@ -59,12 +61,15 @@ internal class RootDnsCoordinator(context: Context, parentScope: CoroutineScope)
         includeForwarded: Boolean,
         refreshIpv6Routing: ((Boolean, List<String>) -> Boolean)? = null,
         ipv6NatSupport: Boolean? = RootDnsHijacker.probeIpv6Nat(),
+        refreshLocalReturns: (() -> Boolean)? = null,
     ): Boolean = mutex.withLock {
         try {
             currentCoroutineContext().ensureActive()
             this.appUid = appUid
             this.includeForwarded = includeForwarded
+            this.refreshLocalReturns = refreshLocalReturns
             this.refreshIpv6Routing = refreshIpv6Routing
+            previousLocalAddresses = null
             previousIpv6Routing = null
             val supported = ipv6NatSupport ?: return@withLock false
             currentCoroutineContext().ensureActive()
@@ -89,7 +94,7 @@ internal class RootDnsCoordinator(context: Context, parentScope: CoroutineScope)
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .apply {
-                    if (refreshIpv6Routing == null) addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    if (refreshLocalReturns == null) addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 }
                 .build()
             connectivity.registerNetworkCallback(request, callback)
@@ -122,7 +127,9 @@ internal class RootDnsCoordinator(context: Context, parentScope: CoroutineScope)
         stopObserving()
         mutex.withLock {
             previousNetworks = null
+            previousLocalAddresses = null
             previousIpv6Routing = null
+            refreshLocalReturns = null
             refreshIpv6Routing = null
         }
     }
@@ -152,6 +159,17 @@ internal class RootDnsCoordinator(context: Context, parentScope: CoroutineScope)
         val networks = dnsNetworks()
         currentCoroutineContext().ensureActive()
         if (!observing) return false
+        refreshLocalReturns?.let { refreshRules ->
+            val addresses = connectivity.allNetworks.flatMap { network ->
+                connectivity.getLinkProperties(network)?.linkAddresses.orEmpty()
+            }.mapTo(mutableSetOf()) { it.toString() }
+            if (force || addresses != previousLocalAddresses) {
+                if (!refreshRules()) return false
+                currentCoroutineContext().ensureActive()
+                if (!observing) return false
+                previousLocalAddresses = addresses
+            }
+        }
         // 默认路由可能单独过期，不能用 DNS 快照跳过路由刷新。
         refreshIpv6Routing?.let { refreshRouting ->
             val routing = ipv6Routing()

@@ -16,6 +16,7 @@ import java.time.OffsetDateTime
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 class MihomoRunner(private val context: Context) {
@@ -67,6 +68,7 @@ class MihomoRunner(private val context: Context) {
         externalController: String,
         ageSecretKey: String = "",
         transformPath: String? = null,
+        vpnProtectSocket: String? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         if (isRunning) {
             AppLogger.warn(TAG, "mihomo already running")
@@ -105,6 +107,9 @@ class MihomoRunner(private val context: Context) {
                 if (transformPath != null) {
                     add("--transform"); add(transformPath)
                 }
+                if (vpnProtectSocket != null) {
+                    add("--vpn-protect-socket"); add(vpnProtectSocket)
+                }
                 add("--secret"); add(secret)
                 add("--ext-ctl"); add(externalController)
                 if (ageSecretKey.isNotEmpty()) {
@@ -139,6 +144,7 @@ class MihomoRunner(private val context: Context) {
 
             AppLogger.info(TAG, "mihomo child pid=$childPid (root=$useRoot)")
 
+            ensureActive()
             val result = waitForReady(useRoot, workDir)
             if (result != null) {
                 errorMessage = result

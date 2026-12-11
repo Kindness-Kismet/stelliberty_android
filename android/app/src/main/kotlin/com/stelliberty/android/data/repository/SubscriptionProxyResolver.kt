@@ -46,7 +46,7 @@ class SubscriptionProxyResolver {
         return "http://127.0.0.1:$port"
     }
 
-    // 系统按本应用的默认网络下发代理（Wi-Fi 手动代理 / PAC / 全局代理）；本应用不走自己的 VPN，VPN 上的 HTTP 代理不在其中。
+    // 系统按物理网络下发 Wi-Fi 手动代理 / PAC / 全局代理，VPN 会话的 JVM 绑定维持这个语义。
     private fun systemProxy(url: String): String? {
         val uri = runCatching { URI(url) }.getOrNull() ?: return null
         val address = ProxySelector.getDefault()?.select(uri)

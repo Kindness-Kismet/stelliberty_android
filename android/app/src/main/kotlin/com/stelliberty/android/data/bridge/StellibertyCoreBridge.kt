@@ -58,6 +58,10 @@ object StellibertyCoreBridge {
         nativeCoreInit(homeDir, cacheDir)
     }
 
+    fun setVpnProtectSocket(path: String?) {
+        nativeSetVpnProtectSocket(path.orEmpty())
+    }
+
     // 取消钩子必须在阻塞调用之前挂好：这个原生调用不响应协程取消，等它返回时下层已经清掉了取消登记表，
     // 那时再喊停就是空操作，锁会被一直占到超时。
     suspend fun fetchAndValid(
@@ -116,6 +120,9 @@ object StellibertyCoreBridge {
 
     @JvmStatic
     private external fun nativeCoreInit(homeDir: String, cacheDir: String)
+
+    @JvmStatic
+    private external fun nativeSetVpnProtectSocket(path: String)
 
     @JvmStatic
     private external fun nativeFetchAndValid(
