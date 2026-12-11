@@ -1,17 +1,13 @@
-- Updated mihomo to v1.19.34 with support for Snell v6 and multi-user Shadowsocks listeners
-- Fixed imports of encrypted proxy providers that use the subscription's age key
-- Fixed HTTP Upgrade transport settings being lost when importing proxy links
-- Fixed data loss when an HTTP proxy sends tunnel data with its CONNECT response
-- Sped up GeoSite rule loading when the database is unchanged
-- Fixed configuration reloads waiting for ongoing automatic health checks
-- Fixed slow node switching during latency tests
+- Fixed IPv6 TCP timeouts in VPN mode with the System and Mixed stacks
+- Fixed connection stalls after IPv6 address changes in ROOT TPROXY mode
+- Fixed ROOT TPROXY intercepting traffic that should bypass the proxy
+- Fixed ROOT TUN capturing IPv6 traffic after IPv6 was disabled
+- Fixed startup conflicts when switching between VPN and ROOT modes
 
 ---
 
-- 更新 mihomo 至 v1.19.34，新增 Snell v6 和 Shadowsocks 入站多用户支持
-- 修复使用订阅的 age 密钥时无法导入加密代理集的问题
-- 修复导入代理分享链接时丢失 HTTP Upgrade 传输设置的问题
-- 修复 HTTP 代理随 CONNECT 响应一并发送的隧道数据丢失的问题
-- 加快 GeoSite 数据库未变化时的规则加载
-- 修复重载配置时等待自动健康检查结束的问题
-- 修复测速期间切换节点迟缓的问题
+- 修复 VPN 模式下 System 和 Mixed 栈的 IPv6 TCP 连接超时
+- 修复 ROOT TPROXY 模式下 IPv6 地址变化后的连接卡顿
+- 修复 ROOT TPROXY 误接管本应直连的流量
+- 修复 ROOT TUN 关闭 IPv6 后仍接管 IPv6 流量的问题
+- 修复在 VPN 和 ROOT 模式之间切换时的启动冲突
