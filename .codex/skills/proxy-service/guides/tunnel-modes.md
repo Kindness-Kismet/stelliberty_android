@@ -21,7 +21,7 @@ Starting 窗口内的切换先排队，Running 后补一次 restart；关闭功�
 
 VPN 保留应用 UID 在 VPN 路由范围，确保 System / Mixed 的系统 TCP 监听能把回包送入 TUN。`AllowSelected` 仅在至少一个有效用户选项时添加允许名单，并同时加入应用自身；`DenySelected` 忽略对应用自身的排除。
 
-`VpnSocketProtection` 对 Go 的出站描述符调用 `VpnService.protect()`，保护失败即拒绝该连接；系统栈的本地监听不走出站 hook。JVM 绑定当前物理网络以保持应用 DNS、系统代理与 Wi-Fi 策略语义；物理网络变化时重新绑定，停止时解除。ROOT 两种模式继续以 UID / 包名排除应用自身。
+`VpnSocketProtection` 在 Go 出站绑定网卡、设置路由标记后调用 `VpnService.protect()`；节点指定的出口不可用或保护失败时拒绝连接。VPN 保留 Mishka fd 模式的配置约束：清空顶层 `interface-name` / `routing-mark`，节点级设置交给拨号器。系统栈的本地监听不走出站 hook。JVM 绑定当前物理网络以保持应用 DNS、系统代理与 Wi-Fi 策略语义；物理网络变化时重新绑定，停止时解除。ROOT 两种模式继续以 UID / 包名排除应用自身。
 
 ## VPN 专属约束
 

@@ -46,7 +46,7 @@ func stellibertyCoreInit(homeDir, cacheDir *C.char) {
 		}
 	}()
 	initOnce.Do(func() {
-		dialer.DefaultSocketHook = protectVPNSocket
+		dialer.SocketProtectionHook = protectVPNSocket
 		constant.SetHomeDir(C.GoString(homeDir))
 		ruleCacheDir := filepath.Join(C.GoString(cacheDir), "rule-cache")
 		RP.SetCompiledRuleCacheDir(ruleCacheDir)

@@ -41,7 +41,7 @@ func installVPNProtection(path string) error {
 		return err
 	}
 	vpnProtectSocketPath.Store(path)
-	dialer.DefaultSocketHook = protectVPNSocket
+	dialer.SocketProtectionHook = protectVPNSocket
 	return nil
 }
 

@@ -24,7 +24,7 @@ libmihomo.so（cgo c-shared，arm64 约 71MB）同时承担 JNI 导出与 `mihom
 
 Android `ProcessBuilder` fork 后会关闭全部非标准 fd，VPN 模式因此用 JNI `fork()+exec()`（`process_helper.c`）继承 TUN fd。fork 与 exec 之间只调用 async-signal-safe 函数，子进程分支里打日志会死锁。
 
-VPN 子进程经 `--vpn-protect-socket` 使用应用私有 Unix socket，在配置解析前验证 `VpnService.protect()` 通道。mihomo 的 Android 出站 hook 用 `SCM_RIGHTS` 传描述符，收到成功应答后才能继续拨号或绑定；进程内 Go 下载在 VPN 会话期间复用此通道。ROOT 子进程不安装 VPN hook。
+VPN 子进程经 `--vpn-protect-socket` 使用应用私有 Unix socket，在配置解析前验证 `VpnService.protect()` 通道。`SocketProtectionHook` 在网卡绑定与路由标记之后用 `SCM_RIGHTS` 传描述符；任一步失败都中止该套接字。进程内 Go 下载在 VPN 会话期间复用此通道，ROOT 子进程不安装保护 hook。
 
 ## 上游 patch
 
