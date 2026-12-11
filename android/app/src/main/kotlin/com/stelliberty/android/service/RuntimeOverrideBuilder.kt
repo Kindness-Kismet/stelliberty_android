@@ -140,12 +140,8 @@ object RuntimeOverrideBuilder {
             exclude = null
         }
 
-        val ipv6Enabled = storage.getString(StorageKeys.VPN_ALLOW_IPV6, "false") == "true"
-        val inet6 = when {
-            isRootTun && ipv6Enabled -> listOf("fdfe:dcba:9876::1/126")
-            !isRootTun -> emptyList()
-            else -> null
-        }
+        val ipv6Enabled = isRootTun && storage.getString(StorageKeys.VPN_ALLOW_IPV6, "false") == "true"
+        val inet6 = if (ipv6Enabled) listOf("fdfe:dcba:9876::1/126") else emptyList()
 
         // ROOT TUN 模式必须显式排除内网段：底层库在这一项为空时会把 0.0.0.0/0 全铺进 TUN，
         // 局域网和组播流量一起被吸走，同一个网内的设备发现、投屏、点对点直连全部失效。

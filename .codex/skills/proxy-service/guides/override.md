@@ -14,6 +14,8 @@
 
 三模式共用 `profile.store-selected=false` / `store-fake-ip=true`。
 
+ROOT TUN 关闭 IPv6 时显式写 `tun.inet6-address=[]`，覆盖订阅与内核的默认前缀，避免安装 IPv6 代理路由。
+
 两个 ROOT 模式均启用 DNS、以 `0.0.0.0:1053` 建立双栈监听并使用 `redir-host`，由 `RootDnsCoordinator` 接管系统 DNS、按网络更新规则并清理 Android resolver 缓存；DNS 的 IPv6 处理独立于代理 IPv6 开关，能力与回退约束见 [root-mode.md](root-mode.md)。真实地址保证分应用排除项与应用自身可直连。
 
 - **VPN**：`tun.enable=true` + `file-descriptor` + `dns-hijack=[0.0.0.0:53]` + `auto-route=false`，透传 stack / device。
