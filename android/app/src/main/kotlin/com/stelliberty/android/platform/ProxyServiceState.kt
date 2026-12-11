@@ -56,6 +56,12 @@ object ProxyServiceBridge {
         if (status.state == ProxyState.Starting) _notificationDismissed.value = false
     }
 
+    internal fun compareAndSetState(expected: ProxyServiceStatus, status: ProxyServiceStatus): Boolean {
+        if (!_state.compareAndSet(expected, status)) return false
+        if (status.state == ProxyState.Starting) _notificationDismissed.value = false
+        return true
+    }
+
     // 冷启动填初始值、停止态改模式两处共用。只动 tunMode 一个字段：整体覆盖会把 Error 的错误
     // 信息一起抹掉，错误是终态；运行中的 tunMode 是「正在跑的那个」，不接受同步。
     fun setSelectedTunMode(tunMode: TunMode) {
@@ -71,11 +77,10 @@ object ProxyServiceBridge {
         _state.value = ProxyServiceStatus(ProxyState.Stopped, tunMode = tunMode)
     }
 
-    // 服务销毁时专用：失败路径刚写完错误就走到销毁，无条件写「已停止」会把它抹掉，用户只见
-    // 「启动中 → 未运行」。错误是终态，不能被覆盖。
+    // 销毁只结束自己的模式，保留失败状态与已接替的另一种隧道。
     fun markStoppedUnlessError(tunMode: TunMode) {
         _state.update { current ->
-            if (current.state == ProxyState.Error) current
+            if (current.state == ProxyState.Error || current.tunMode != tunMode) current
             else ProxyServiceStatus(ProxyState.Stopped, tunMode = tunMode)
         }
     }

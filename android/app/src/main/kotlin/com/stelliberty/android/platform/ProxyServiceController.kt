@@ -17,7 +17,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 class ProxyServiceController(
     private val context: Context,
@@ -59,14 +58,39 @@ class ProxyServiceController(
         val intent = buildServiceIntent(mode, Op.Start).apply {
             target.id?.let { putExtra(EXTRA_SUBSCRIPTION_ID, it) }
         }
-        context.startForegroundService(intent)
+        return dispatchStart(mode, intent)
+    }
+
+    @Synchronized
+    private fun dispatchStart(mode: TunMode, intent: Intent, attachOnly: Boolean = false): Boolean {
+        val previous = status.value
+        val idle = previous.state == ProxyState.Stopped || previous.state == ProxyState.Error
+        if (attachOnly && (!idle || getTunMode() != mode)) return false
+        if (previous.state == ProxyState.Stopping || (!idle && previous.tunMode != mode)) {
+            AppLogger.info(TAG, "Ignoring START for $mode while ${previous.tunMode} is ${previous.state}")
+            return false
+        }
+        // Intent 异步到达，先占用启动状态，防止另一种隧道先启动并清理当前核心。
+        val pending = if (idle) ProxyServiceStatus(ProxyState.Starting, tunMode = mode) else null
+        if (pending != null && !ProxyServiceBridge.compareAndSetState(previous, pending)) return false
+        try {
+            context.startForegroundService(intent)
+        } catch (e: RuntimeException) {
+            if (pending != null) ProxyServiceBridge.compareAndSetState(pending, previous)
+            throw e
+        }
         return true
     }
 
+    @Synchronized
     fun restart(subscriptionId: String? = null) {
+        val current = status.value
+        if (current.state == ProxyState.Stopped || current.state == ProxyState.Error) {
+            start(subscriptionId)
+            return
+        }
         val target = resolveStartTarget(subscriptionId) ?: return
-        val mode = activeModeOrStored()
-        val intent = buildServiceIntent(mode, Op.Restart).apply {
+        val intent = buildServiceIntent(current.tunMode, Op.Restart).apply {
             target.id?.let { putExtra(EXTRA_SUBSCRIPTION_ID, it) }
         }
         context.startService(intent)
@@ -144,18 +168,18 @@ class ProxyServiceController(
         }
     }
 
-    fun reattachRoot() {
+    private fun reattachRoot(): Boolean {
         val mode = getTunMode()
-        if (mode != TunMode.RootTun && mode != TunMode.RootTproxy) return
+        if (mode == TunMode.Vpn) return false
         val id = subscriptionStore.currentId() ?: run {
             storage.putString(StorageKeys.SERVICE_WAS_RUNNING, "false")
-            return
+            return false
         }
         val intent = buildServiceIntent(mode, Op.Start).apply {
             putExtra(EXTRA_SUBSCRIPTION_ID, id)
             putExtra(StellibertyRootService.EXTRA_ATTACH_ONLY, true)
         }
-        context.startForegroundService(intent)
+        return dispatchStart(mode, intent, attachOnly = true)
     }
 
     // 后台任务可能先于 Activity 唤醒进程，只接管持久化的 ROOT 会话，不新建代理。
@@ -164,10 +188,7 @@ class ProxyServiceController(
             storage.getString(StorageKeys.SERVICE_WAS_RUNNING, "false") == "true" &&
             storage.getString(StorageKeys.ROOT_MIHOMO_PID, "").isNotEmpty() &&
             !BootSession.hasRebootedSince(context, storage)
-        ) {
-            reattachRoot()
-            withTimeoutOrNull(5_000) { status.first { it.state != ProxyState.Stopped } }
-        }
+        ) reattachRoot()
         status.first { it.state != ProxyState.Starting && it.state != ProxyState.Stopping }
     }
 
@@ -289,17 +310,16 @@ class ProxyServiceController(
         launchAutoConnectConsumed = true
 
         val wasRunning = storage.getString(StorageKeys.SERVICE_WAS_RUNNING, "false") == "true"
-        val bridgeState = ProxyServiceBridge.state.value.state
-
-        if (bridgeState == ProxyState.Running || bridgeState == ProxyState.Starting) {
-            if (getTunMode() == TunMode.Vpn && !hasVpnPermission()) {
+        val bridge = status.value
+        if (bridge.state == ProxyState.Running || bridge.state == ProxyState.Starting) {
+            if (bridge.tunMode == TunMode.Vpn && VpnService.prepare(context) != null) {
                 storage.putString(StorageKeys.SERVICE_WAS_RUNNING, "false")
-                ProxyServiceBridge.markStopped(activeModeOrStored())
+                ProxyServiceBridge.markStopped(bridge.tunMode)
             }
             return false
         }
 
-        if (bridgeState == ProxyState.Stopping) {
+        if (bridge.state == ProxyState.Stopping) {
             return false
         }
 
@@ -308,8 +328,7 @@ class ProxyServiceController(
             val hasPid = storage.getString(StorageKeys.ROOT_MIHOMO_PID, "").isNotEmpty()
             val rebooted = BootSession.hasRebootedSince(context, storage)
             if (hasPid && !rebooted) {
-                if (autoConnect) launchAutoConnect() else reattachRoot()
-                return true
+                return if (autoConnect) launchAutoConnect() else reattachRoot()
             }
             storage.putString(StorageKeys.SERVICE_WAS_RUNNING, "false")
             storage.putString(StorageKeys.ROOT_MIHOMO_PID, "")
@@ -333,8 +352,7 @@ class ProxyServiceController(
             requestVpnPermission()
             return false
         }
-        start(startableSubscriptionId())
-        return true
+        return start(getTunMode(), startableSubscriptionId())
     }
 
     companion object {
