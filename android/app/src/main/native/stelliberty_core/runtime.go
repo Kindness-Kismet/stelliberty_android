@@ -62,6 +62,7 @@ func runMihomo() int {
 		transformPath      string
 		ageSecretKey       string
 		ruleCacheDir       string
+		vpnProtectSocket   string
 	)
 	fs.StringVar(&homeDir, "d", "", "set configuration directory")
 	fs.StringVar(&configFile, "f", "", "specify configuration file")
@@ -71,8 +72,15 @@ func runMihomo() int {
 	fs.StringVar(&externalController, "ext-ctl", "", "override external controller address")
 	fs.StringVar(&ageSecretKey, "age-secret-key", "", "age secret key to decrypt age-armor encrypted configuration")
 	fs.StringVar(&ruleCacheDir, "rule-cache-dir", "", "directory for compiled rule provider caches")
+	fs.StringVar(&vpnProtectSocket, "vpn-protect-socket", "", "Unix socket for Android VPN outbounds")
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		return 2
+	}
+	if vpnProtectSocket != "" {
+		if err := installVPNProtection(vpnProtectSocket); err != nil {
+			log.Errorln("Initialize VPN socket protection: %v", err)
+			return 1
+		}
 	}
 	RP.SetCompiledRuleCacheDir(ruleCacheDir)
 	if ruleCacheDir != "" {

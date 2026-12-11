@@ -30,6 +30,15 @@ Java_com_stelliberty_android_data_bridge_StellibertyCoreBridge_nativeCoreInit(
     free(cacheDir);
 }
 
+JNIEXPORT void JNICALL
+Java_com_stelliberty_android_data_bridge_StellibertyCoreBridge_nativeSetVpnProtectSocket(
+        JNIEnv *env, jclass clazz, jstring jPath) {
+    const char *path = (*env)->GetStringUTFChars(env, jPath, NULL);
+    if (path == NULL) return;
+    stellibertySetVpnProtectSocket((char *) path);
+    (*env)->ReleaseStringUTFChars(env, jPath, path);
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_stelliberty_android_data_bridge_StellibertyCoreBridge_nativeFetchAndValid(
         JNIEnv *env, jclass clazz,

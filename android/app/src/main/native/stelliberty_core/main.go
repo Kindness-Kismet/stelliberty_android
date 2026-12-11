@@ -14,6 +14,7 @@ import (
 	"unsafe"
 
 	"github.com/metacubex/mihomo/component/age"
+	"github.com/metacubex/mihomo/component/dialer"
 	"github.com/metacubex/mihomo/component/geodata/router"
 	"github.com/metacubex/mihomo/component/http"
 	"github.com/metacubex/mihomo/constant"
@@ -45,6 +46,7 @@ func stellibertyCoreInit(homeDir, cacheDir *C.char) {
 		}
 	}()
 	initOnce.Do(func() {
+		dialer.DefaultSocketHook = protectVPNSocket
 		constant.SetHomeDir(C.GoString(homeDir))
 		ruleCacheDir := filepath.Join(C.GoString(cacheDir), "rule-cache")
 		RP.SetCompiledRuleCacheDir(ruleCacheDir)
@@ -56,6 +58,7 @@ func stellibertyCoreInit(homeDir, cacheDir *C.char) {
 }
 
 // Go 分配并返回的 C 字符串必须由 Go 这边释放，C 那边调 free 会破坏 Go 运行时的内存管理。
+//
 //export stellibertyFreeString
 func stellibertyFreeString(s *C.char) {
 	if s != nil {
@@ -93,6 +96,7 @@ func stellibertySetAgeSecretKey(cKey *C.char) {
 }
 
 // PC 保存的是解密后的明文订阅，备份导出时用它解出明文；未加密的内容原样写到 dst。
+//
 //export stellibertyDecryptFile
 func stellibertyDecryptFile(cSrc, cDst, cKey *C.char) *C.char {
 	return guardString(func() string {

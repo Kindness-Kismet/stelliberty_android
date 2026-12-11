@@ -25,7 +25,7 @@ import com.stelliberty.android.platform.TunMode
 import com.stelliberty.android.util.AppLogger
 import com.stelliberty.android.util.OperationFeedback
 import java.io.File
-import java.io.FileDescriptor
+import java.io.IOException
 import kotlin.time.Clock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -56,7 +56,9 @@ class StellibertyTunService : VpnService() {
     private val overrideStore: OverrideJsonStore by inject()
     private val subscriptionStore: SubscriptionStore by inject()
     private val transformWriter: ProfileTransformWriter by inject()
-    private var tunFd: Int = -1
+    private val tunnelLock = Any()
+    private var tunDescriptor: ParcelFileDescriptor? = null
+    private var socketProtection: VpnSocketProtection? = null
     private var monitorJob: Job? = null
     private var restartJob: Job? = null
     private var stopJob: Job? = null
@@ -185,8 +187,8 @@ class StellibertyTunService : VpnService() {
                     "appProxy=$proxyMode(${packages.size})",
             )
 
-            val fd = try {
-                Builder().apply {
+            val tunnel = try {
+                val builder = Builder().apply {
                     addAddress(TUN_GATEWAY, TUN_SUBNET_PREFIX)
                     setMtu(RuntimeOverrideBuilder.VPN_TUN_MTU)
                     setSession("Stelliberty")
@@ -203,7 +205,7 @@ class StellibertyTunService : VpnService() {
                     }
 
                     if (allowIpv6) {
-                        addAddress(TUN_GATEWAY6, TUN_SUBNET_PREFIX6)
+                        addAddress(RuntimeOverrideBuilder.TUN_GATEWAY6, RuntimeOverrideBuilder.TUN_SUBNET_PREFIX6)
                         if (bypassPrivate) {
                             resources.getStringArray(R.array.bypass_private_route6).forEach { cidr ->
                                 val parts = cidr.split("/")
@@ -224,30 +226,23 @@ class StellibertyTunService : VpnService() {
                         allowBypass()
                     }
 
-                    // 自身包名一律排除，否则子进程的 HTTP 请求会被自己代理住、永久卡死。
-                    // 单个包名添加失败多是用户选中后又卸载了，跳过即可。
+                    // 系统栈的本地监听需要 VPN 回程，只有出站套接字经 protect 绕过。
                     when (proxyMode) {
                         AppProxyMode.AllowSelected -> {
-                            val filtered = packages.filter { it != packageName }
-                            if (filtered.isEmpty()) {
-                                addDisallowedApplication(packageName)
-                            } else {
-                                filtered.forEach { pkg ->
-                                    runCatching { addAllowedApplication(pkg) }
+                            var hasAllowedApp = false
+                            for (pkg in packages) {
+                                if (pkg != packageName && runCatching { addAllowedApplication(pkg) }.isSuccess) {
+                                    hasAllowedApp = true
                                 }
                             }
+                            if (hasAllowedApp) addAllowedApplication(packageName)
                         }
 
-                        AppProxyMode.DenySelected -> {
-                            addDisallowedApplication(packageName)
-                            packages.forEach { pkg ->
-                                if (pkg != packageName) {
-                                    runCatching { addDisallowedApplication(pkg) }
-                                }
-                            }
+                        AppProxyMode.DenySelected -> packages.filter { it != packageName }.forEach { pkg ->
+                            runCatching { addDisallowedApplication(pkg) }
                         }
 
-                        AppProxyMode.AllowAll -> addDisallowedApplication(packageName)
+                        AppProxyMode.AllowAll -> Unit
                     }
 
                     setMetered(false)
@@ -267,8 +262,20 @@ class StellibertyTunService : VpnService() {
                             )
                         )
                     }
-                }.establish()?.detachFd()
+                }
+                synchronized(tunnelLock) {
+                    ensureActive()
+                    val protection = VpnSocketProtection.open(this@StellibertyTunService, scope, ::onProtectionFailure)
+                    socketProtection = protection
+                    builder.establish()?.let {
+                        tunDescriptor = it
+                        it to protection.path
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                closeTunnel()
                 AppLogger.error(TAG, "Failed to establish VPN", e)
                 ProxyServiceBridge.updateState(
                     ProxyServiceStatus(ProxyState.Error, errorMessage = getString(R.string.error_vpn_failed, e.message ?: ""))
@@ -277,7 +284,8 @@ class StellibertyTunService : VpnService() {
                 return@launch
             }
 
-            if (fd == null || fd < 0) {
+            if (tunnel == null) {
+                closeTunnel()
                 AppLogger.error(TAG, "VPN establish returned null (permission denied?)")
                 ProxyServiceBridge.updateState(
                     ProxyServiceStatus(ProxyState.Error, errorMessage = getString(R.string.error_vpn_denied))
@@ -286,20 +294,19 @@ class StellibertyTunService : VpnService() {
                 return@launch
             }
 
-            tunFd = fd
-            AppLogger.info(TAG, "VPN established, fd=$fd")
-
-            try {
-                val pfd = ParcelFileDescriptor.adoptFd(fd)
-                val flags = Os.fcntlInt(pfd.fileDescriptor, OsConstants.F_GETFD, 0)
-                AppLogger.info(TAG, "fd=$fd flags before: $flags")
-                Os.fcntlInt(pfd.fileDescriptor, OsConstants.F_SETFD, flags and OsConstants.FD_CLOEXEC.inv())
-                val flagsAfter = Os.fcntlInt(pfd.fileDescriptor, OsConstants.F_GETFD, 0)
-                AppLogger.info(TAG, "fd=$fd flags after: $flagsAfter")
-                pfd.detachFd()
+            val (descriptor, protectSocket) = tunnel
+            val fd = try {
+                synchronized(tunnelLock) {
+                    ensureActive()
+                    val flags = Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_GETFD, 0)
+                    Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_SETFD, flags and OsConstants.FD_CLOEXEC.inv())
+                    descriptor.fd
+                }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
-                AppLogger.error(TAG, "Failed to clear O_CLOEXEC on fd=$fd, aborting: $e")
-                closeTunFd()
+                AppLogger.error(TAG, "Failed to make TUN descriptor inheritable", e)
+                closeTunnel()
                 ProxyServiceBridge.updateState(
                     ProxyServiceStatus(
                         ProxyState.Error,
@@ -311,6 +318,7 @@ class StellibertyTunService : VpnService() {
                 return@launch
             }
 
+            AppLogger.info(TAG, "VPN established, fd=$fd")
             val secret = ConfigGenerator.resolveSecret(this@StellibertyTunService, userOverride, subscriptionId)
             val extCtl = userOverride.resolveExternalController()
             val overrideFile = RuntimeOverrideBuilder.buildAndWriteForRun(
@@ -319,6 +327,7 @@ class StellibertyTunService : VpnService() {
                 tunFd = fd,
                 tunMode = TunMode.Vpn,
                 subscriptionMixedPort = subMixedPort,
+                vpnAllowIpv6 = allowIpv6,
             )
 
             val subscription = subscriptionId?.let(subscriptionStore::findImported)
@@ -330,6 +339,7 @@ class StellibertyTunService : VpnService() {
                 externalController = extCtl,
                 ageSecretKey = subscription?.ageSecretKey.orEmpty(),
                 transformPath = transformWriter.writeRuntime(subscription),
+                vpnProtectSocket = protectSocket,
             )
             ensureActive()
             if (!success) {
@@ -338,7 +348,7 @@ class StellibertyTunService : VpnService() {
                 ProxyServiceBridge.updateState(
                     ProxyServiceStatus(ProxyState.Error, errorMessage = errorMsg)
                 )
-                closeTunFd()
+                closeTunnel()
                 stopSelf()
                 return@launch
             }
@@ -384,7 +394,7 @@ class StellibertyTunService : VpnService() {
             }
             AppLogger.error(TAG, "mihomo process died unexpectedly: $errorMsg")
             ProxyServiceBridge.updateState(ProxyServiceStatus(ProxyState.Error, errorMessage = errorMsg))
-            closeTunFd()
+            closeTunnel()
             PlatformStorage(this@StellibertyTunService).putString(StorageKeys.SERVICE_WAS_RUNNING, "false")
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -402,7 +412,7 @@ class StellibertyTunService : VpnService() {
                 startJob?.cancelAndJoin()
                 monitorJob?.cancelAndJoin()
                 runner.stop()
-                closeTunFd()
+                closeTunnel()
                 withContext(Dispatchers.Main) {
                     startProxy(subscriptionId)
                 }
@@ -446,7 +456,7 @@ class StellibertyTunService : VpnService() {
                 startJob?.cancelAndJoin()
                 monitorJob?.cancelAndJoin()
                 runner.stop()
-                closeTunFd()
+                closeTunnel()
                 ProxyServiceBridge.markStopped(TunMode.Vpn)
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -454,30 +464,33 @@ class StellibertyTunService : VpnService() {
         }
     }
 
-    // 清除 TUN 描述符上的 close-on-exec 标记失败要当成致命错误：子进程拿不到这个描述符，
-    // mihomo 会创建不出网卡，而它只写一条日志、不退出，界面就会停在「已连接」但完全没网。
-    @SuppressLint("DiscouragedPrivateApi")
-    private fun closeTunFd() {
-        if (tunFd >= 0) {
-            try {
-                val fileDescriptor = FileDescriptor()
-                val field = FileDescriptor::class.java.getDeclaredField("descriptor")
-                field.isAccessible = true
-                field.setInt(fileDescriptor, tunFd)
-                Os.close(fileDescriptor)
-                AppLogger.info(TAG, "Closed tun fd=$tunFd")
-            } catch (e: Exception) {
-                AppLogger.warn(TAG, "Failed to close tun fd=$tunFd: $e")
-            }
-            tunFd = -1
-        }
+    private fun onProtectionFailure(error: IOException) {
+        AppLogger.error(TAG, "VPN socket protection is unavailable", error)
+        ProxyServiceBridge.updateState(
+            ProxyServiceStatus(
+                ProxyState.Error,
+                errorMessage = getString(R.string.error_vpn_failed, error.message ?: error.javaClass.simpleName),
+                tunMode = TunMode.Vpn,
+            )
+        )
+        stopSelf()
+    }
+
+    private fun closeTunnel() = synchronized(tunnelLock) {
+        runCatching { tunDescriptor?.close() }
+            .onFailure { AppLogger.warn(TAG, "Failed to close TUN descriptor", it) }
+        tunDescriptor = null
+        runCatching { socketProtection?.close() }
+            .onFailure { AppLogger.warn(TAG, "Failed to close VPN socket protection", it) }
+        socketProtection = null
     }
 
     override fun onDestroy() {
+        startJob?.cancel()
         monitorJob?.cancel()
         dynamicNotification.stop()
         runner.stop()
-        closeTunFd()
+        closeTunnel()
         PlatformStorage(this).putString(StorageKeys.SERVICE_WAS_RUNNING, "false")
         ProxyServiceBridge.markStoppedUnlessError(TunMode.Vpn)
         scope.cancel()
@@ -501,8 +514,6 @@ class StellibertyTunService : VpnService() {
 
         private const val TUN_SUBNET_PREFIX = 30
         private const val TUN_GATEWAY = "198.18.0.1"
-        private const val TUN_GATEWAY6 = "fdfe:dcba:9876::1"
-        private const val TUN_SUBNET_PREFIX6 = 126
         private const val TUN_DNS = "198.18.0.2"
         private const val TUN_DNS6 = "fdfe:dcba:9876::2"
     }

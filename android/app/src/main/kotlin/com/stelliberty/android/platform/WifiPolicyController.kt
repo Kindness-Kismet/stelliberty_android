@@ -81,7 +81,8 @@ object AndroidWifiPolicy {
     fun currentSsid(context: Context, callbackSsid: String? = null): String? {
         if (!hasRequiredPermission(context)) return null
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
-        val capabilities = connectivity?.getNetworkCapabilities(connectivity.activeNetwork)
+        val network = connectivity?.boundNetworkForProcess ?: connectivity?.activeNetwork
+        val capabilities = connectivity?.getNetworkCapabilities(network)
         if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
             return null
         }
