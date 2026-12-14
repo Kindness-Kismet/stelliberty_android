@@ -94,6 +94,10 @@ object TestTags {
         const val TEST_ALL_DELAYS = "Proxy.TestAllDelays"
         const val SEARCH_FIELD = "Proxy.SearchField"
         const val SETTINGS_MENU = "Proxy.SettingsMenu"
+        const val GROUP_SHEET = "Proxy.GroupSheet"
+        const val SHEET_SEARCH_FIELD = "Proxy.SheetSearchField"
+        const val SHEET_SEARCH_CLEAR = "Proxy.SheetSearchClear"
+        const val SHEET_TEST_DELAY = "Proxy.SheetTestDelay"
 
         fun groupTab(name: String) = "Proxy.GroupTab.$name"
 

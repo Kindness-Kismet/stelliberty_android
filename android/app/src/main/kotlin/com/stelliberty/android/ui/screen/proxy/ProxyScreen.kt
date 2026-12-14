@@ -51,6 +51,7 @@ import com.stelliberty.android.ui.icon.AppIcons
 import com.stelliberty.android.ui.theme.StatusColors
 import com.stelliberty.android.ui.util.TestTags
 import com.stelliberty.android.ui.util.WideContentBox
+import com.stelliberty.android.viewmodel.ProxyGroupLayout
 import com.stelliberty.android.viewmodel.ProxyGroupUi
 import com.stelliberty.android.viewmodel.ProxyUiState
 import com.stelliberty.android.viewmodel.ProxyViewModel
@@ -89,7 +90,9 @@ fun ProxyScreen(
     }
     val sortOption = viewModel?.sortOption?.collectAsStateWithLifecycle()?.value ?: 0
     val singleColumn = viewModel?.singleColumn?.collectAsStateWithLifecycle()?.value == true
-    val groupTabs = viewModel?.groupTabs?.collectAsStateWithLifecycle()?.value != false
+    val groupLayout = viewModel?.groupLayout?.collectAsStateWithLifecycle()?.value ?: ProxyGroupLayout.Horizontal
+    val isTabMode = groupLayout == ProxyGroupLayout.Horizontal
+    val isPopupMode = groupLayout == ProxyGroupLayout.Popup
     val singleColumnProgress = animateFloatAsState(
         targetValue = if (singleColumn) 1f else 0f,
         animationSpec = tween(300),
@@ -114,6 +117,7 @@ fun ProxyScreen(
     }
 
     var showSettings by remember { mutableStateOf(false) }
+    var popupGroupName by rememberSaveable { mutableStateOf<String?>(null) }
 
     val expandedGroups = viewModel?.expandedGroups?.collectAsStateWithLifecycle()?.value ?: persistentSetOf()
 
@@ -122,6 +126,12 @@ fun ProxyScreen(
     var query by rememberSaveable { mutableStateOf("") }
     val visibleGroups = remember(groups, query) { filterGroups(groups, query) }
     val selectedGroup = visibleGroups.firstOrNull { it.name == selectedGroupName } ?: visibleGroups.firstOrNull()
+    val popupGroup = remember(groups, popupGroupName, isPopupMode) {
+        if (!isPopupMode || popupGroupName == null) null else groups.firstOrNull { it.name == popupGroupName }
+    }
+    LaunchedEffect(isPopupMode, popupGroup) {
+        if (!isPopupMode || popupGroup == null) popupGroupName = null
+    }
     val groupNames = remember(visibleGroups) { visibleGroups.map { it.name }.toPersistentList() }
     val tabsState = rememberLazyListState()
     val scrollStates = rememberSaveableStateHolder()
@@ -143,7 +153,7 @@ fun ProxyScreen(
                         color = barColor,
                         scrollBehavior = scrollBehavior,
                         navigationIcon = {
-                            if (groupTabs && selectedGroup?.isFixed == true) {
+                            if (isTabMode && selectedGroup?.isFixed == true) {
                                 IconButton(
                                     onClick = { viewModel?.unfixProxy(selectedGroup.name) },
                                     modifier = Modifier.testTag(TestTags.Proxy.groupUnfix(selectedGroup.name)),
@@ -206,8 +216,8 @@ fun ProxyScreen(
                                     tunStack = tunStack,
                                     tunMode = tunMode,
                                     isRunning = isRunning,
-                                    groupTabs = groupTabs,
-                                    onGroupTabsChange = { viewModel?.updateGroupTabs(it) },
+                                    groupLayout = groupLayout,
+                                    onGroupLayoutChange = { viewModel?.updateGroupLayout(it) },
                                     singleColumn = singleColumn,
                                     onSingleColumnChange = { viewModel?.updateSingleColumn(it) },
                                     hideUnavailable = hideUnavailable,
@@ -220,7 +230,7 @@ fun ProxyScreen(
                             }
                         },
                     )
-                    if (groupTabs && selectedGroup != null) {
+                    if (isTabMode && selectedGroup != null) {
                         ProxyGroupTabs(
                             names = groupNames,
                             selectedName = selectedGroup.name,
@@ -236,7 +246,7 @@ fun ProxyScreen(
             modifier = if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier,
         ) { sidePadding ->
             AnimatedContent(
-                targetState = if (groupTabs) selectedGroup else null,
+                targetState = if (isTabMode) selectedGroup else null,
                 contentKey = { it?.let { group -> "group:${group.name}" } ?: "list" },
                 transitionSpec = {
                     (fadeIn(tween(200)) togetherWith fadeOut(tween(150))).using(null)
@@ -248,9 +258,9 @@ fun ProxyScreen(
                 val tabContent = contentGroup != null
                 val displayedGroups = if (tabContent) listOf(contentGroup) else visibleGroups
                 // 普通测速回填不应使默认排序失效。
-                // 只给会渲染节点行的组分行：收起的组算了也没人读，而列表模式下切页会把全部可见组算一遍。
+                // 只给会渲染节点行的组分行：收起或弹窗模式的组无需预分节点行。
                 val rowsByGroup = displayedGroups
-                    .filter { tabContent || it.name in expandedGroups }
+                    .filter { tabContent || (!isPopupMode && it.name in expandedGroups) }
                     .associate { group ->
                         val rows = key(group.name) {
                             val relevantDelays = group.delays.takeIf { hideUnavailable || sortOption / 2 == 2 }
@@ -341,7 +351,7 @@ fun ProxyScreen(
                             }
                         }
                         displayedGroups.forEach { group ->
-                            val expanded = tabContent || group.name in expandedGroups
+                            val expanded = tabContent || (!isPopupMode && group.name in expandedGroups)
                             if (!tabContent) {
                                 item(key = "group:${group.name}", contentType = "group") {
                                     CardSegment(
@@ -357,9 +367,16 @@ fun ProxyScreen(
                                             group = group,
                                             isExpanded = expanded,
                                             isTesting = group.name in uiState.testingGroups,
+                                            isPopupMode = isPopupMode,
                                             onTestDelay = { viewModel?.testGroupDelay(group.name) },
                                             onUnfix = { viewModel?.unfixProxy(group.name) },
-                                            onToggle = { viewModel?.toggleExpandedGroup(group.name) },
+                                            onToggle = {
+                                                if (isPopupMode) {
+                                                    popupGroupName = group.name
+                                                } else {
+                                                    viewModel?.toggleExpandedGroup(group.name)
+                                                }
+                                            },
                                         )
                                     }
                                 }
@@ -398,6 +415,20 @@ fun ProxyScreen(
             }
         }
     }
+
+    ProxyGroupSheet(
+        group = popupGroup,
+        isTesting = popupGroup?.name in uiState.testingGroups,
+        testingNodes = uiState.testingNodes,
+        sortOption = sortOption,
+        hideUnavailable = hideUnavailable,
+        singleColumnProgress = singleColumnProgress,
+        onTestGroupDelay = { viewModel?.testGroupDelay(it) },
+        onTestNodeDelay = { viewModel?.testNodeDelay(it) },
+        onSelect = { groupName, nodeName -> viewModel?.selectProxy(groupName, nodeName) },
+        onUnfix = { viewModel?.unfixProxy(it) },
+        onDismiss = { popupGroupName = null },
+    )
 }
 
 private fun filterGroups(
@@ -412,7 +443,7 @@ private fun filterGroups(
     }
 }
 
-private fun sortNodes(
+internal fun sortNodes(
     names: List<String>,
     delays: Map<String, Int>,
     sortOption: Int,

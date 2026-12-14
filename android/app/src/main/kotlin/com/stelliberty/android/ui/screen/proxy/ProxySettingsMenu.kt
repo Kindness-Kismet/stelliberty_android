@@ -10,6 +10,7 @@ import com.stelliberty.android.BuildConfig
 import com.stelliberty.android.R
 import com.stelliberty.android.platform.TunMode
 import com.stelliberty.android.ui.util.TestTags
+import com.stelliberty.android.viewmodel.ProxyGroupLayout
 import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.window.WindowCascadingListPopup
@@ -26,8 +27,8 @@ internal fun ProxySettingsMenu(
     tunStack: String,
     tunMode: TunMode,
     isRunning: Boolean,
-    groupTabs: Boolean,
-    onGroupTabsChange: (Boolean) -> Unit,
+    groupLayout: ProxyGroupLayout,
+    onGroupLayoutChange: (ProxyGroupLayout) -> Unit,
     singleColumn: Boolean,
     onSingleColumnChange: (Boolean) -> Unit,
     hideUnavailable: Boolean,
@@ -48,10 +49,13 @@ internal fun ProxySettingsMenu(
         stringResource(R.string.proxy_sort_name),
         stringResource(R.string.proxy_sort_delay),
     )
-    val layoutLabels = listOf(
-        stringResource(R.string.proxy_layout_horizontal),
-        stringResource(R.string.proxy_layout_vertical),
+    val layoutOptions = listOf(
+        ProxyGroupLayout.Horizontal to stringResource(R.string.proxy_layout_horizontal),
+        ProxyGroupLayout.Vertical to stringResource(R.string.proxy_layout_vertical),
+        ProxyGroupLayout.Popup to stringResource(R.string.proxy_layout_popup),
     )
+    val layoutSummary = layoutOptions.firstOrNull { it.first == groupLayout }?.second
+        ?: layoutOptions.first().second
     val entries = listOf(
         DropdownEntry(
             items = listOf(
@@ -80,12 +84,12 @@ internal fun ProxySettingsMenu(
                 ),
                 DropdownItem(
                     text = stringResource(R.string.proxy_display_settings),
-                    summary = layoutLabels[if (groupTabs) 0 else 1],
-                    children = layoutLabels.mapIndexed { index, label ->
+                    summary = layoutSummary,
+                    children = layoutOptions.map { (layout, label) ->
                         DropdownItem(
                             text = label,
-                            selected = groupTabs == (index == 0),
-                            onClick = { if (groupTabs != (index == 0)) onGroupTabsChange(index == 0) },
+                            selected = groupLayout == layout,
+                            onClick = { if (groupLayout != layout) onGroupLayoutChange(layout) },
                         )
                     } + listOf(
                         DropdownItem(
