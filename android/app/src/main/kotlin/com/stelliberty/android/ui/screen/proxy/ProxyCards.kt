@@ -73,6 +73,7 @@ internal fun ProxyGroupTabs(
     names: ImmutableList<String>,
     selectedName: String,
     listState: LazyListState,
+    backgroundColor: Color,
     onSelect: (String) -> Unit,
 ) {
     LaunchedEffect(selectedName, names) {
@@ -89,7 +90,7 @@ internal fun ProxyGroupTabs(
         state = listState,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.surface)
+        modifier = Modifier.fillMaxWidth().background(backgroundColor)
             .nestedScroll(GroupTabsScrollConnection).selectableGroup(),
     ) {
         items(names, key = { it }) { name ->

@@ -235,6 +235,7 @@ fun ProxyScreen(
                             names = groupNames,
                             selectedName = selectedGroup.name,
                             listState = tabsState,
+                            backgroundColor = barColor,
                             onSelect = { viewModel?.updateSelectedGroupName(it) },
                         )
                     }
