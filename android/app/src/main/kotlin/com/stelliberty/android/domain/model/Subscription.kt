@@ -1,8 +1,13 @@
 package com.stelliberty.android.domain.model
 
 import kotlin.time.Instant
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 
 // 与 PC 的 Stelliberty.Domain.Subscriptions.Subscription 同一契约：键名、枚举编号、时间格式一致。
 // PC 读取时拒绝未知键，这里新增字段前先确认 PC 已有同名字段。
@@ -80,10 +85,11 @@ data class SubscriptionChainProxyHop(
     @SerialName("Name") val name: String,
 )
 
-// 以下枚举按声明顺序编号写入，顺序与 PC 同名枚举一致，不能调整。
+// PC 的定时更新编号为 2，不能用 Android 菜单索引写入。
 @Serializable(with = SubscriptionAutoUpdateModeSerializer::class)
-enum class SubscriptionAutoUpdateMode { Disabled, Startup, Interval }
+enum class SubscriptionAutoUpdateMode(val code: Int) { Disabled(0), Interval(2) }
 
+// 以下枚举按声明顺序编号写入，顺序与 PC 同名枚举一致，不能调整。
 @Serializable(with = SubscriptionUpdateProxyModeSerializer::class)
 enum class SubscriptionUpdateProxyMode { Direct, SystemProxy, Core }
 
@@ -93,9 +99,16 @@ enum class SubscriptionSourceFormat { StandardClash, NonStandard }
 @Serializable(with = SubscriptionChainProxyHopKindSerializer::class)
 enum class SubscriptionChainProxyHopKind { Proxy, ProxyGroup }
 
-internal object SubscriptionAutoUpdateModeSerializer : OrdinalEnumSerializer<SubscriptionAutoUpdateMode>(
-    "SubscriptionAutoUpdateMode", SubscriptionAutoUpdateMode.entries, SubscriptionAutoUpdateMode.Disabled,
-)
+internal object SubscriptionAutoUpdateModeSerializer : KSerializer<SubscriptionAutoUpdateMode> {
+    override val descriptor = PrimitiveSerialDescriptor("com.stelliberty.android.SubscriptionAutoUpdateMode", PrimitiveKind.INT)
+
+    override fun serialize(encoder: Encoder, value: SubscriptionAutoUpdateMode) = encoder.encodeInt(value.code)
+
+    override fun deserialize(decoder: Decoder): SubscriptionAutoUpdateMode {
+        val code = decoder.decodeInt()
+        return SubscriptionAutoUpdateMode.entries.firstOrNull { it.code == code } ?: SubscriptionAutoUpdateMode.Disabled
+    }
+}
 
 internal object SubscriptionUpdateProxyModeSerializer : OrdinalEnumSerializer<SubscriptionUpdateProxyMode>(
     "SubscriptionUpdateProxyMode", SubscriptionUpdateProxyMode.entries, SubscriptionUpdateProxyMode.Direct,

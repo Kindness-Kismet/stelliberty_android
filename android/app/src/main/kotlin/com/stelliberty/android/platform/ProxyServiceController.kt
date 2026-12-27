@@ -168,18 +168,18 @@ class ProxyServiceController(
         }
     }
 
-    private fun reattachRoot(): Boolean {
+    private fun reattachRoot() {
         val mode = getTunMode()
-        if (mode == TunMode.Vpn) return false
+        if (mode == TunMode.Vpn) return
         val id = subscriptionStore.currentId() ?: run {
             storage.putString(StorageKeys.SERVICE_WAS_RUNNING, "false")
-            return false
+            return
         }
         val intent = buildServiceIntent(mode, Op.Start).apply {
             putExtra(EXTRA_SUBSCRIPTION_ID, id)
             putExtra(StellibertyRootService.EXTRA_ATTACH_ONLY, true)
         }
-        return dispatchStart(mode, intent, attachOnly = true)
+        dispatchStart(mode, intent, attachOnly = true)
     }
 
     // 后台任务可能先于 Activity 唤醒进程，只接管持久化的 ROOT 会话，不新建代理。
@@ -304,7 +304,7 @@ class ProxyServiceController(
 
     fun getTunMode(): TunMode = TunMode.fromStorage(storage.getString(StorageKeys.TUN_MODE, TunMode.Vpn.storageValue))
 
-    fun verifyAndSyncState(): Boolean {
+    fun verifyAndSyncState() {
         val autoConnect = !launchAutoConnectConsumed &&
                 storage.getString(StorageKeys.AUTO_CONNECT_ON_LAUNCH, "false") == "true"
         launchAutoConnectConsumed = true
@@ -316,43 +316,39 @@ class ProxyServiceController(
                 storage.putString(StorageKeys.SERVICE_WAS_RUNNING, "false")
                 ProxyServiceBridge.markStopped(bridge.tunMode)
             }
-            return false
+            return
         }
 
-        if (bridge.state == ProxyState.Stopping) {
-            return false
-        }
+        if (bridge.state == ProxyState.Stopping) return
 
         val currentMode = getTunMode()
         if (wasRunning && (currentMode == TunMode.RootTun || currentMode == TunMode.RootTproxy)) {
             val hasPid = storage.getString(StorageKeys.ROOT_MIHOMO_PID, "").isNotEmpty()
             val rebooted = BootSession.hasRebootedSince(context, storage)
             if (hasPid && !rebooted) {
-                return if (autoConnect) launchAutoConnect() else reattachRoot()
+                if (autoConnect) launchAutoConnect() else reattachRoot()
+                return
             }
             storage.putString(StorageKeys.SERVICE_WAS_RUNNING, "false")
             storage.putString(StorageKeys.ROOT_MIHOMO_PID, "")
             BootSession.clear(storage)
-            return autoConnect && launchAutoConnect()
-        }
-
-        if (wasRunning && currentMode == TunMode.Vpn) {
+        } else if (wasRunning && currentMode == TunMode.Vpn) {
             storage.putString(StorageKeys.SERVICE_WAS_RUNNING, "false")
         }
-        return autoConnect && launchAutoConnect()
+        if (autoConnect) launchAutoConnect()
     }
 
     // 自动连接不能弹错误打断只是打开应用的用户，所以走无副作用的校验版；
     // 一条订阅都没有时也照常连，跟手动点启动保持一致。
-    private fun launchAutoConnect(): Boolean {
+    private fun launchAutoConnect() {
         val hasBroken = subscriptionStore.currentId() != null &&
                 startableSubscriptionId() == null
-        if (hasBroken) return false
+        if (hasBroken) return
         if (getTunMode() == TunMode.Vpn && !hasVpnPermission()) {
             requestVpnPermission()
-            return false
+            return
         }
-        return start(getTunMode(), startableSubscriptionId())
+        start(getTunMode(), startableSubscriptionId())
     }
 
     companion object {

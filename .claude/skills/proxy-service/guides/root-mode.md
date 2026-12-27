@@ -12,6 +12,8 @@ DNS 的 IPv6 处理独立于 `VPN_ALLOW_IPV6`：ip6tables NAT 可用时安装 IP
 
 启动与 attach 在发布 Running 前强制刷新一次 DNS 规则并清理 Android resolver 网络缓存，安装、核对与缓存清理在单次 `su` 内完成；`dns.flush_cache` 只清 mihomo 缓存。`Network.networkHandle` 高 32 位提供 netId，稳定 `IDnsResolver` AIDL 的事务 11 为 `flushNetworkCache`；只接受无异常的零值 Parcel，su 退出 0 不代表 Binder 调用成功。
 
+ROOT 模式下应用选点、解除固定或配置重载成功后，按当前核心 PID 合并刷新请求。仅对已启用 IPv6 DNS 回退的网络重置 Android resolver 的缓存与服务器健康记录，复用 DNS 串行锁和 Parcel 校验，不重装规则；旧出口的失败统计会让系统跳过全部 IPv4 DNS。刷新失败只记日志，保留已生效的选择。
+
 DNS 与 TPROXY 安装和内核加载并行，启动成功等待两者完成，失败或取消等待安装收敛后清理规则。ROOT TUN 的热点规则依赖内核创建的 goto 目标，在内核就绪后安装。DNS 清理先查询自有链，存在时再撤销挂接、清空和删除。
 
 配置变换文件在并行任务之前生成；IPv6 NAT 探测与内核加载并行，规则安装先等待探测结束，避免自身批量安装占用 xtables 锁使能力探测失败。

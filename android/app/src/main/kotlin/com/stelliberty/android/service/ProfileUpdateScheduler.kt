@@ -58,7 +58,7 @@ class ProfileUpdateScheduler(
 
         const val MIN_INTERVAL_MS = MIN_AUTO_UPDATE_INTERVAL_MINUTES * 60 * 1000L
 
-        // 本地文件与「启动时更新」不布置闹钟；间隔低于下限的视为关闭。
+        // 只有达到最小间隔的远程订阅才布置闹钟。
         private fun Subscription.intervalMillisOrNull(): Long? {
             if (isLocalFile || autoUpdateMode != SubscriptionAutoUpdateMode.Interval) return null
             return (autoUpdateIntervalMinutes * 60_000L).takeIf { it >= MIN_INTERVAL_MS }

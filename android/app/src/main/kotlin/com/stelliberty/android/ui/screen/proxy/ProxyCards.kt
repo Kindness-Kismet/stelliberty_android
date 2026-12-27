@@ -34,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -72,6 +73,7 @@ internal fun ProxyGroupTabs(
     names: ImmutableList<String>,
     selectedName: String,
     listState: LazyListState,
+    backgroundColor: Color,
     onSelect: (String) -> Unit,
 ) {
     LaunchedEffect(selectedName, names) {
@@ -88,7 +90,7 @@ internal fun ProxyGroupTabs(
         state = listState,
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier.fillMaxWidth().background(MiuixTheme.colorScheme.surface)
+        modifier = Modifier.fillMaxWidth().background(backgroundColor)
             .nestedScroll(GroupTabsScrollConnection).selectableGroup(),
     ) {
         items(names, key = { it }) { name ->
@@ -143,9 +145,14 @@ internal fun ProxyGroupHeader(
     onTestDelay: () -> Unit,
     onUnfix: () -> Unit,
     onToggle: () -> Unit,
+    isPopupMode: Boolean = false,
 ) {
     val rotation = animateFloatAsState(
-        targetValue = if (isExpanded) 270f else 90f,
+        targetValue = when {
+            isPopupMode -> 0f
+            isExpanded -> 270f
+            else -> 90f
+        },
         animationSpec = tween(180),
         label = "groupArrow",
     )
@@ -241,7 +248,11 @@ internal fun ProxyGroupHeader(
             Icon(
                 imageVector = AppIcons.ChevronRight,
                 contentDescription = stringResource(
-                    if (isExpanded) R.string.proxy_collapse_group else R.string.proxy_expand_group,
+                    when {
+                        isPopupMode -> R.string.proxy_open_group
+                        isExpanded -> R.string.proxy_collapse_group
+                        else -> R.string.proxy_expand_group
+                    },
                 ),
                 tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = rotation.value },
@@ -259,7 +270,13 @@ internal fun ProxyNodeRow(
     onTestNodeDelay: (String) -> Unit,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
+    cardColor: Color = Color.Unspecified,
 ) {
+    val resolvedCardColor = if (cardColor == Color.Unspecified) {
+        MiuixTheme.colorScheme.surfaceContainer
+    } else {
+        cardColor
+    }
     Layout(
         modifier = modifier,
         content = {
@@ -272,6 +289,7 @@ internal fun ProxyNodeRow(
                     isFixed = name == group.fixed,
                     isSelectable = group.isSelectable,
                     isTesting = name in testingNodes,
+                    cardColor = resolvedCardColor,
                     onTestDelay = { onTestNodeDelay(name) },
                     onClick = { onSelect(name) },
                 )
@@ -307,6 +325,7 @@ private fun ProxyNodeCard(
     isFixed: Boolean,
     isSelectable: Boolean,
     isTesting: Boolean,
+    cardColor: Color,
     onTestDelay: () -> Unit,
     onClick: () -> Unit,
 ) {
@@ -314,7 +333,7 @@ private fun ProxyNodeCard(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .squircleSurface(MiuixTheme.colorScheme.surfaceContainer, 14.dp)
+            .squircleSurface(cardColor, 14.dp)
             .selectable(selected = isSelected, enabled = isSelectable, role = Role.RadioButton, onClick = onClick)
             .testTag(TestTags.Proxy.node(name)),
     ) {

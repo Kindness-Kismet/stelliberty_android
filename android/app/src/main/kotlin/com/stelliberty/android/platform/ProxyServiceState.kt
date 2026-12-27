@@ -1,5 +1,6 @@
 package com.stelliberty.android.platform
 
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -46,6 +47,9 @@ object ProxyServiceBridge {
     private val _state = MutableStateFlow(ProxyServiceStatus())
     val state: StateFlow<ProxyServiceStatus> = _state.asStateFlow()
 
+    private val _rootDnsRefresh = MutableSharedFlow<Int>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    internal val rootDnsRefresh = _rootDnsRefresh.asSharedFlow()
+
     private val _notificationRefresh = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val notificationRefresh: SharedFlow<Unit> = _notificationRefresh.asSharedFlow()
     private val _notificationDismissed = MutableStateFlow(false)
@@ -89,12 +93,20 @@ object ProxyServiceBridge {
         _notificationRefresh.tryEmit(Unit)
     }
 
+    internal fun requestRootDnsRefresh(pid: Int) {
+        val current = state.value
+        if (current.state == ProxyState.Running && current.tunMode != TunMode.Vpn && current.mihomoPid == pid) {
+            _rootDnsRefresh.tryEmit(pid)
+        }
+    }
+
     fun markConfigurationReloaded(pid: Int) {
         _state.update { current ->
             if (current.state == ProxyState.Running && current.mihomoPid == pid) {
                 current.copy(configurationRevision = current.configurationRevision + 1)
             } else current
         }
+        requestRootDnsRefresh(pid)
     }
 
     fun setReloading(pid: Int, reloading: Boolean) {

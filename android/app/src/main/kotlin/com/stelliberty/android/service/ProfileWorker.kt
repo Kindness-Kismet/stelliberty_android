@@ -83,16 +83,6 @@ class ProfileWorker : Service() {
         private const val TAG = "ProfileWorker"
         const val ACTION_SCHEDULE_UPDATES = "com.stelliberty.android.action.SCHEDULE_UPDATES"
         const val ACTION_UPDATE_PROFILE = "com.stelliberty.android.action.UPDATE_PROFILE"
-        const val ACTION_UPDATE_PROFILES = "com.stelliberty.android.action.UPDATE_PROFILES"
-        const val EXTRA_UUIDS = "uuids"
-
-        fun startUpdates(context: Context, uuids: List<String>) {
-            if (uuids.isEmpty()) return
-            start(context, Intent(context, ProfileWorker::class.java).apply {
-                action = ACTION_UPDATE_PROFILES
-                putStringArrayListExtra(EXTRA_UUIDS, ArrayList(uuids))
-            })
-        }
 
         fun start(context: Context, intent: Intent) {
             try {

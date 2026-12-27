@@ -173,11 +173,13 @@
     <string name="proxy_no_groups">No proxy groups</string>
     <string name="proxy_request_failed">Proxy request failed: %1$s</string>
     <string name="proxy_search_groups">Search groups or nodes</string>
+    <string name="proxy_search_nodes">Search nodes</string>
     <string name="proxy_no_matching_groups">No matching groups</string>
     <string name="proxy_hide_unavailable">Only available nodes</string>
     <string name="proxy_layout_mode">Layout</string>
     <string name="proxy_layout_horizontal">Horizontal</string>
     <string name="proxy_layout_vertical">Vertical</string>
+    <string name="proxy_layout_popup">Popup</string>
     <string name="proxy_start_first">Please start the proxy service first</string>
     <string name="proxy_mode_direct_hint">Direct mode is active: all traffic bypasses the proxy. Group selections are saved but only take effect after switching back to rule mode.</string>
     <string name="proxy_mode_global_hint">Global mode is active: only the GLOBAL group routes traffic. Selections in other groups take effect after switching back to rule mode.</string>
@@ -188,6 +190,7 @@
     <string name="proxy_node_count">%1$d/%2$d</string>
     <string name="proxy_expand_group">Expand group</string>
     <string name="proxy_collapse_group">Collapse group</string>
+    <string name="proxy_open_group">Open group</string>
     <string name="proxy_no_matching_nodes">No matching nodes</string>
     <string name="proxy_show_global_group">GLOBAL Group</string>
     <string name="proxy_timeout">Timeout</string>
@@ -232,7 +235,6 @@
     <string name="subscription_sub_url">Subscription URL</string>
     <string name="subscription_auto_update">Auto update</string>
     <string name="subscription_auto_update_disabled">Off</string>
-    <string name="subscription_auto_update_startup">On app launch</string>
     <string name="subscription_auto_update_interval">Interval</string>
     <string name="subscription_auto_update_interval_minutes">Update interval</string>
     <string name="subscription_auto_update_placeholder">minutes, min 15</string>

@@ -38,6 +38,20 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+enum class ProxyGroupLayout(val storageValue: String) {
+    Horizontal("true"),
+    Vertical("false"),
+    Popup("popup");
+
+    companion object {
+        fun fromStorage(value: String?): ProxyGroupLayout = when (value) {
+            "false", "vertical" -> Vertical
+            "popup" -> Popup
+            else -> Horizontal
+        }
+    }
+}
+
 @Immutable
 data class ProxyGroupUi(
     val name: String = "",
@@ -86,10 +100,10 @@ class ProxyViewModel(
     private val _singleColumn = MutableStateFlow(loadInitialSingleColumn())
     val singleColumn: StateFlow<Boolean> = _singleColumn.asStateFlow()
 
-    private val _groupTabs = MutableStateFlow(
-        storage?.getString(StorageKeys.PROXY_GROUP_TABS, "true") != "false",
+    private val _groupLayout = MutableStateFlow(
+        ProxyGroupLayout.fromStorage(storage?.getString(StorageKeys.PROXY_GROUP_TABS, "true")),
     )
-    val groupTabs: StateFlow<Boolean> = _groupTabs.asStateFlow()
+    val groupLayout: StateFlow<ProxyGroupLayout> = _groupLayout.asStateFlow()
 
     private val _selectedGroupName = MutableStateFlow(
         storage?.getString(StorageKeys.PROXY_SELECTED_GROUP, "").orEmpty(),
@@ -118,9 +132,9 @@ class ProxyViewModel(
         storage?.putString(StorageKeys.PROXY_SELECTED_GROUP, name)
     }
 
-    fun updateGroupTabs(enabled: Boolean) {
-        _groupTabs.value = enabled
-        storage?.putString(StorageKeys.PROXY_GROUP_TABS, enabled.toString())
+    fun updateGroupLayout(layout: ProxyGroupLayout) {
+        _groupLayout.value = layout
+        storage?.putString(StorageKeys.PROXY_GROUP_TABS, layout.storageValue)
     }
 
     private val _showGlobalGroup = MutableStateFlow(loadInitialShowGlobalGroup())

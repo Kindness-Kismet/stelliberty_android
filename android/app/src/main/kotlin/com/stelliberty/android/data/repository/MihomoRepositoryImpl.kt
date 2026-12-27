@@ -37,6 +37,7 @@ import kotlinx.coroutines.withContext
 class MihomoRepositoryImpl(
     private val apiClient: MihomoApiClient,
     private val webSocket: MihomoWebSocket,
+    private val onSelectionChanged: () -> Unit,
 ) : MihomoRepository {
 
     override val connectionState: StateFlow<Boolean> get() = webSocket.connectionState
@@ -59,8 +60,12 @@ class MihomoRepositoryImpl(
     override suspend fun getConfig(): Result<MihomoConfig> = io { apiClient.getConfig() }
     override suspend fun getProxies(): Result<ProxiesResponse> = io { apiClient.getProxies() }
     override suspend fun getGroups(): Result<GroupsResponse> = io { apiClient.getGroups() }
-    override suspend fun selectProxy(group: String, name: String): Result<Unit> = io { apiClient.selectProxy(group, name) }
-    override suspend fun unfixProxy(group: String): Result<Unit> = io { apiClient.unfixProxy(group) }
+    override suspend fun selectProxy(group: String, name: String): Result<Unit> =
+        io { apiClient.selectProxy(group, name) }.onSuccess { onSelectionChanged() }
+
+    override suspend fun unfixProxy(group: String): Result<Unit> =
+        io { apiClient.unfixProxy(group) }.onSuccess { onSelectionChanged() }
+
     override suspend fun getProxyDelay(
         name: String,
         testUrl: String,

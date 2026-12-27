@@ -38,7 +38,6 @@ val viewModelModule = module {
             fileManager = get(),
             processor = get(),
             serviceController = get(),
-            context = androidContext(),
         )
     }
     single {

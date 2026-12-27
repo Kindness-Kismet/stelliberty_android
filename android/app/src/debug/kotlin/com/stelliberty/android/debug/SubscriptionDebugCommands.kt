@@ -21,9 +21,8 @@ internal fun runSubscriptionCommand(action: String, arg: String?, extras: Bundle
                 val autoUpdate = when (extras.string(EXTRA_AUTO_UPDATE)) {
                     null -> if (interval > 0) SubscriptionAutoUpdateMode.Interval else SubscriptionAutoUpdateMode.Disabled
                     "disabled" -> SubscriptionAutoUpdateMode.Disabled
-                    "startup" -> SubscriptionAutoUpdateMode.Startup
                     "interval" -> SubscriptionAutoUpdateMode.Interval
-                    else -> return@runBlocking debugResult(false, "Unknown auto_update, use disabled, startup or interval", command, url)
+                    else -> return@runBlocking debugResult(false, "Unknown auto_update, use disabled or interval", command, url)
                 }
                 val updateProxy = extras.updateProxyMode()
                     ?: return@runBlocking debugResult(false, "Unknown update_proxy, use direct, system or core", command, url)

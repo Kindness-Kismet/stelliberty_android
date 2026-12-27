@@ -69,7 +69,6 @@ import io.github.g00fy2.quickie.ScanCustomCode
 import io.github.g00fy2.quickie.config.BarcodeFormat
 import io.github.g00fy2.quickie.config.ScannerConfig
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -462,16 +461,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             // 授权刷新完成后再重连或自动启动，避免使用旧权限与旧模式。
-            val connecting = serviceController.verifyAndSyncState()
-            if (connecting) {
-                kotlinx.coroutines.withTimeoutOrNull(5_000) {
-                    serviceController.status.first { it.state != ProxyState.Stopped }
-                }
-            }
-            serviceController.status.first {
-                it.state != ProxyState.Starting && it.state != ProxyState.Stopping
-            }
-            subscriptionViewModel.runStartupUpdates()
+            serviceController.verifyAndSyncState()
         }
     }
 
