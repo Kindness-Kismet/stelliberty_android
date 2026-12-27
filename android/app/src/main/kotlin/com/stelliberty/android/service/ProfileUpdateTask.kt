@@ -3,7 +3,6 @@ package com.stelliberty.android.service
 import android.content.Intent
 import com.stelliberty.android.data.repository.ProfileProcessor
 import com.stelliberty.android.data.store.SubscriptionStore
-import com.stelliberty.android.domain.model.SubscriptionAutoUpdateMode
 import com.stelliberty.android.platform.ProxyServiceController
 import com.stelliberty.android.util.AppLogger
 import com.stelliberty.android.util.OperationFeedback
@@ -22,36 +21,24 @@ class ProfileUpdateTask(
             scheduler.reconcileNow()
             return@withLock
         }
-        val targets = when (intent.action) {
-            ProfileWorker.ACTION_UPDATE_PROFILE -> listOfNotNull(intent.data?.host)
-            ProfileWorker.ACTION_UPDATE_PROFILES -> intent.getStringArrayListExtra(ProfileWorker.EXTRA_UUIDS).orEmpty()
-            else -> return@withLock
-        }
-        val updated = mutableListOf<String>()
-        var failed = 0
+        if (intent.action != ProfileWorker.ACTION_UPDATE_PROFILE) return@withLock
+        val uuid = intent.data?.host ?: return@withLock
         controller.awaitExistingService()
-        for (uuid in targets.distinct()) {
-            val subscription = store.findImported(uuid) ?: continue
-            if (subscription.isLocalFile) continue
-            // 排队期间可能改了自动更新模式，或已由手动更新续期。
-            if (intent.action == ProfileWorker.ACTION_UPDATE_PROFILE && !scheduler.isDue(subscription)) continue
-            if (intent.action == ProfileWorker.ACTION_UPDATE_PROFILES &&
-                subscription.autoUpdateMode != SubscriptionAutoUpdateMode.Startup
-            ) continue
-            try {
-                processor.update(uuid)
-                updated += uuid
-                AppLogger.info(TAG, "Automatic profile update completed: $uuid")
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                failed++
-                AppLogger.error(TAG, "Automatic profile update failed: $uuid", e)
-            }
+        // 排队期间可能已关闭定时更新，或已由手动更新续期。
+        val subscription = store.findImported(uuid) ?: return@withLock
+        if (!scheduler.isDue(subscription)) return@withLock
+        try {
+            processor.update(uuid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLogger.error(TAG, "Automatic profile update failed: $uuid", e)
+            OperationFeedback.updateResult(0, 1)
+            return@withLock
         }
-        // 整批下载后再应用当前订阅，后续下载保持使用相同分流规则。
-        updated.forEach { controller.reloadAfterProfileUpdate(it) }
-        if (updated.isNotEmpty() || failed > 0) OperationFeedback.updateResult(updated.size, failed)
+        AppLogger.info(TAG, "Automatic profile update completed: $uuid")
+        controller.reloadAfterProfileUpdate(uuid)
+        OperationFeedback.updateResult(1, 0)
     }
 
     private companion object {

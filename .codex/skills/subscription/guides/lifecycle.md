@@ -34,6 +34,6 @@
 
 **失败记录**：`ProfileProcessor` 的更新路径失败（取消除外）时在订阅锁内写入 `LastError` / `LastErrorAt`，成功获取时清掉。字段保留用于诊断和调度，订阅卡片不展示原始错误；操作结果通过 `OperationFeedback` 交给 Android 系统 Toast，以简短文案呈现成功、失败、部分失败、取消和无需更新。起点必须计入 `LastErrorAt`：失败会改动列表并触发对账，只看 `LastUpdatedAt` 时闹钟会立刻再响，陷入失败循环。
 
-**启动时更新按进程计**：`AutoUpdateMode = Startup` 的非本地订阅由 `MainActivity.onResume` 在 ROOT 权限与服务状态同步完成、启动或接管稳定后调 `SubscriptionViewModel.runStartupUpdates()` 更新。ViewModel 是进程级单例，每个进程只跑一次，Activity 重建、切回前台都不重复；开机广播、磁贴等不建 Activity 的入口不触发，进程随后首次打开界面时再执行。ViewModel 只将 UUID 批次交给 `ProfileWorker`，更新由 `ProfileUpdateTask` 逐条执行并在整轮结束后重载一次，不写手动进度状态。自动更新使用静音前台服务通知，界面可见时通过同一系统 Toast 汇总结果，后台结果不排队到下次打开。
+**更新方式**：`AutoUpdateMode` 按 PC 数值读写：关闭为 `0`，定时更新为 `2`，不支持的值按关闭处理。新增和编辑共用同一菜单，菜单索引只用于选择，不能直接持久化。
 
-**后台限制与重试**：`startForegroundService` 或 `startForeground` 被系统拒绝时，将完整请求入队 `ProfileUpdateJobService`；JobScheduler 等待网络并在中止后重新投递未完成的 work item。两个执行入口共用 `ProfileUpdateTask` 与进程级批次锁，执行前核对订阅是否仍启用相应模式，定时任务还要检查到期时间。调度对账串行读取 store 当前值，避免旧快照覆盖新闹钟。
+**后台限制与重试**：`startForegroundService` 或 `startForeground` 被系统拒绝时，将完整请求入队 `ProfileUpdateJobService`；JobScheduler 等待网络并在中止后重新投递未完成的 work item。两个执行入口共用 `ProfileUpdateTask` 与进程级更新锁，按 UUID 核对定时更新资格和到期时间，成功后按当前订阅判定是否重载。定时更新使用静音前台服务通知，结果仅在界面可见时通过系统 Toast 提示。调度对账串行读取 store 当前值，避免旧快照覆盖新闹钟。

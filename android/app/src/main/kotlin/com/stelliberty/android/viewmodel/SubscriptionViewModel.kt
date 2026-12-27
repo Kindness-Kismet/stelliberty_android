@@ -1,6 +1,5 @@
 package com.stelliberty.android.viewmodel
 
-import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -15,7 +14,6 @@ import com.stelliberty.android.domain.model.SubscriptionUpdateProxyMode
 import com.stelliberty.android.domain.repository.SubscriptionRepository
 import com.stelliberty.android.platform.ProfileFileManager
 import com.stelliberty.android.platform.ProxyServiceController
-import com.stelliberty.android.service.ProfileWorker
 import com.stelliberty.android.util.AppLogger
 import com.stelliberty.android.util.OperationFeedback
 import kotlinx.collections.immutable.ImmutableList
@@ -55,15 +53,12 @@ class SubscriptionViewModel(
     val fileManager: ProfileFileManager,
     private val processor: ProfileProcessor,
     private val serviceController: ProxyServiceController,
-    private val context: Context,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(SubscriptionUiState())
     val uiState: StateFlow<SubscriptionUiState> = _uiState.asStateFlow()
 
     private var currentJob: Job? = null
-
-    private var startupUpdatesStarted = false
 
     init {
         viewModelScope.launch {
@@ -150,18 +145,6 @@ class SubscriptionViewModel(
 
     fun updateAllSubscriptions() {
         updateSubscriptions(_uiState.value.subscriptions.filterNot { it.isLocalFile })
-    }
-
-    // 「启动时更新」按打开应用计：ViewModel 是进程级单例，每个进程只跑一次。
-    fun runStartupUpdates() {
-        if (startupUpdatesStarted) return
-        startupUpdatesStarted = true
-        ProfileWorker.startUpdates(
-            context,
-            repository.subscriptions.value.filter {
-                !it.isLocalFile && it.autoUpdateMode == SubscriptionAutoUpdateMode.Startup
-            }.map { it.id },
-        )
     }
 
     // 整批下载完成后只应用当前订阅一次，避免改变后续下载使用的分流规则。

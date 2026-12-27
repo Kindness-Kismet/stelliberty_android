@@ -235,7 +235,6 @@
     <string name="subscription_sub_url">Subscription URL</string>
     <string name="subscription_auto_update">Auto update</string>
     <string name="subscription_auto_update_disabled">Off</string>
-    <string name="subscription_auto_update_startup">On app launch</string>
     <string name="subscription_auto_update_interval">Interval</string>
     <string name="subscription_auto_update_interval_minutes">Update interval</string>
     <string name="subscription_auto_update_placeholder">minutes, min 15</string>

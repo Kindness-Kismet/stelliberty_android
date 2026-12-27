@@ -233,7 +233,6 @@
     <string name="subscription_sub_url">订阅 URL</string>
     <string name="subscription_auto_update">自动更新</string>
     <string name="subscription_auto_update_disabled">关闭</string>
-    <string name="subscription_auto_update_startup">启动应用时</string>
     <string name="subscription_auto_update_interval">定时更新</string>
     <string name="subscription_auto_update_interval_minutes">更新间隔</string>
     <string name="subscription_auto_update_placeholder">分钟，最小 15</string>

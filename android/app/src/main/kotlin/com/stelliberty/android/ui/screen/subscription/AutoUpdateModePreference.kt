@@ -16,7 +16,6 @@ internal fun AutoUpdateModePreference(
         title = stringResource(R.string.subscription_auto_update),
         items = listOf(
             stringResource(R.string.subscription_auto_update_disabled),
-            stringResource(R.string.subscription_auto_update_startup),
             stringResource(R.string.subscription_auto_update_interval),
         ),
         selectedIndex = modes.indexOf(mode),

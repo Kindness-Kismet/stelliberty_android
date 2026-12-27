@@ -103,7 +103,7 @@ StellibertyApplication.startKoin ─ Koin（dataModule + androidPlatformModule +
 
 ## 订阅数据
 
-与 PC 版同一数据契约：键名 PascalCase、枚举写序号、时间 ISO 8601、新建订阅 Id 为 32 位十六进制。文件都在 `files/mihomo/` 下：
+与 PC 版同一数据契约：键名 PascalCase、枚举按 PC 编号写入、时间 ISO 8601、新建订阅 Id 为 32 位十六进制。文件都在 `files/mihomo/` 下：
 
 - `subscriptions/subscriptions_list.json`（`{"Subscriptions":[...]}`，已导入订阅）、`subscriptions/selection_state.json`（`CurrentSubscriptionId`）、`proxies/selection_state.json`（订阅 Id → 代理组 → 节点）与 PC 同名同格式；`subscriptions/pending_list.json`（编辑中草稿，提交后移入列表）是 Android 专有的。
 - [Subscription](android/app/src/main/kotlin/com/stelliberty/android/domain/model/Subscription.kt) 字段与 PC 一一对应。**PC 读取时拒绝未知键，新增字段前先确认 PC 已有同名字段**；Android 暂未实现的 PC 字段（覆写、链式代理等）原样读入、原样写回。
