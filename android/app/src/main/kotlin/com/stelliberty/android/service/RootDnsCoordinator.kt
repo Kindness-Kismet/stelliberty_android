@@ -7,6 +7,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.RouteInfo
+import com.stelliberty.android.platform.ProxyServiceBridge
+import com.stelliberty.android.platform.ProxyState
 import com.stelliberty.android.util.AppLogger
 import java.net.Inet4Address
 import java.net.Inet6Address
@@ -17,13 +19,19 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 internal class RootDnsCoordinator(context: Context, parentScope: CoroutineScope) {
-    private data class DnsNetwork(val netId: Int, val interfaceName: String?, val servers: List<InetAddress>)
+    private data class DnsNetwork(val netId: Int, val interfaceName: String?, val servers: List<InetAddress>) {
+        val hasDualStackDns: Boolean
+            get() = interfaceName != null && servers.any { it is Inet4Address } && servers.any { it is Inet6Address }
+    }
+
     private data class Ipv6Routing(val hasDefaultRoute: Boolean, val localNetworks: List<String>)
 
     private val connectivity = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -42,6 +50,22 @@ internal class RootDnsCoordinator(context: Context, parentScope: CoroutineScope)
 
     @Volatile
     private var observing = false
+
+    init {
+        scope.launch {
+            ProxyServiceBridge.rootDnsRefresh.collectLatest { pid ->
+                // 批量恢复各组选择时只刷新一次，避免逐组启动 su。
+                delay(200)
+                mutex.withLock {
+                    val status = ProxyServiceBridge.state.value
+                    if (!observing || ipv6Nat || status.state != ProxyState.Running || status.mihomoPid != pid) return@withLock
+                    // 系统仍可能跳过旧出口下失效的 IPv4 DNS，此时 IPv6 回退会耗尽可用服务器。
+                    val ids = previousNetworks.orEmpty().filter { it.hasDualStackDns }.map { it.netId }
+                    RootDnsHijacker.flushNetworkCaches(ids)
+                }
+            }
+        }
+    }
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = scheduleRefresh()
@@ -182,7 +206,7 @@ internal class RootDnsCoordinator(context: Context, parentScope: CoroutineScope)
         }
         if (!force && networks == previousNetworks) return true
         val fallbackInterfaces = if (ipv6Nat) emptyList() else networks
-            .filter { it.servers.any { address -> address is Inet4Address } && it.servers.any { address -> address is Inet6Address } }
+            .filter { it.hasDualStackDns }
             .mapNotNull { it.interfaceName }
             .distinct()
             .sorted()

@@ -38,15 +38,29 @@ internal object RootDnsHijacker {
             if (fallbackInterfaces.isNotEmpty()) appendIpv6Fallback(this, appUid, fallbackInterfaces, check = false)
             appendChecks(this, appUid, ipv6Nat, includeForwarded)
             if (fallbackInterfaces.isNotEmpty()) appendIpv6Fallback(this, appUid, fallbackInterfaces, check = true)
-            // minSdk 31 起的 IDnsResolver 将清缓存固定为事务 11，异常 Parcel 会中止启动。
-            for (netId in networkIds) {
-                appendLine("reply=\$(service call dnsresolver 11 i32 $netId)")
-                appendLine("printf '%s\\n' \"\$reply\" | grep -Eq \"^Result:[[:space:]]*Parcel\\([[:space:]]*00000000[[:space:]]+'[^']*'[[:space:]]*\\)\$\"")
-            }
+            appendCacheFlush(networkIds)
         }
         val code = RootHelper.runRootScriptHeredoc(IptablesBatch.apply(script))
         AppLogger.info(TAG, "DNS interception and cache flush finished code=$code")
         return code == 0
+    }
+
+    fun flushNetworkCaches(networkIds: List<Int>) {
+        if (networkIds.isEmpty()) return
+        val code = RootHelper.runRootScriptHeredoc(buildString {
+            appendLine("set -e")
+            appendCacheFlush(networkIds)
+        })
+        if (code == 0) AppLogger.info(TAG, "Refreshed system DNS after outbound change: networks=${networkIds.size}")
+        else AppLogger.warn(TAG, "System DNS refresh after outbound change failed: code=$code")
+    }
+
+    private fun StringBuilder.appendCacheFlush(networkIds: List<Int>) {
+        // minSdk 31 起的 IDnsResolver 将清缓存固定为事务 11，异常 Parcel 不算成功。
+        for (netId in networkIds) {
+            appendLine("reply=\$(service call dnsresolver 11 i32 $netId)")
+            appendLine("printf '%s\\n' \"\$reply\" | grep -Eq \"^Result:[[:space:]]*Parcel\\([[:space:]]*00000000[[:space:]]+'[^']*'[[:space:]]*\\)\$\"")
+        }
     }
 
     private fun appendApply(sb: StringBuilder, appUid: Int, ipv6Nat: Boolean, includeForwarded: Boolean) {

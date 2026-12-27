@@ -67,7 +67,8 @@ class MihomoConnectionManager(scope: CoroutineScope) {
             secret = status.secret,
         )
         val ws = MihomoWebSocket(client)
-        return MihomoRepositoryImpl(client, ws)
+        val pid = status.mihomoPid
+        return MihomoRepositoryImpl(client, ws) { ProxyServiceBridge.requestRootDnsRefresh(pid) }
     }
 
     private companion object {
