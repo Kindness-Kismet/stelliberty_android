@@ -284,6 +284,7 @@ internal fun ProxyNodeRow(
                 ProxyNodeCard(
                     name = name,
                     type = group.nodeTypes[name].orEmpty(),
+                    udpSupported = group.nodeUdpSupport[name],
                     delay = group.delays[name],
                     isSelected = name == group.now,
                     isFixed = name == group.fixed,
@@ -320,6 +321,7 @@ internal fun ProxyNodeRow(
 private fun ProxyNodeCard(
     name: String,
     type: String,
+    udpSupported: Boolean?,
     delay: Int?,
     isSelected: Boolean,
     isFixed: Boolean,
@@ -378,6 +380,20 @@ private fun ProxyNodeCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (udpSupported != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(
+                            if (udpSupported) R.string.proxy_udp_supported else R.string.proxy_udp_unsupported,
+                        ),
+                        modifier = Modifier.alignByBaseline(),
+                        color = if (udpSupported) MiuixTheme.colorScheme.onSurfaceVariantSummary else StatusColors.warning,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                }
                 val delayColor = StatusColors.delay(delay)
                 val label = stringResource(R.string.proxy_test_node_delay)
                 Box(

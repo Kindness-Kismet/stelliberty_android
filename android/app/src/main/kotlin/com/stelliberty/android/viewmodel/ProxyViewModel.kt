@@ -60,6 +60,7 @@ data class ProxyGroupUi(
     val all: ImmutableList<String> = persistentListOf(),
     val delays: ImmutableMap<String, Int> = persistentMapOf(),
     val nodeTypes: ImmutableMap<String, String> = persistentMapOf(),
+    val nodeUdpSupport: ImmutableMap<String, Boolean> = persistentMapOf(),
     val icon: String = "",
     val fixed: String = "",
 ) {
@@ -284,6 +285,7 @@ class ProxyViewModel(
                     .map { node ->
                         val delays = mutableMapOf<String, Int>()
                         val nodeTypes = mutableMapOf<String, String>()
+                        val nodeUdpSupport = mutableMapOf<String, Boolean>()
                         node.all.forEach { proxyName ->
                             val proxy = allProxies[proxyName]
                             val lastDelay = proxy?.history?.lastOrNull()?.delay
@@ -302,6 +304,8 @@ class ProxyViewModel(
                             }
                             if (proxy != null && proxy.type.isNotEmpty()) {
                                 nodeTypes[proxyName] = proxy.type
+                                // 嵌套组的能力随其选择变化，只展示终端节点的固定能力。
+                                if (proxy.all.isEmpty()) nodeUdpSupport[proxyName] = proxy.udp
                             }
                         }
                         ProxyGroupUi(
@@ -311,6 +315,7 @@ class ProxyViewModel(
                             all = node.all.toPersistentList(),
                             delays = delays.toPersistentMap(),
                             nodeTypes = nodeTypes.toPersistentMap(),
+                            nodeUdpSupport = nodeUdpSupport.toPersistentMap(),
                             icon = node.icon,
                             fixed = node.fixed,
                         )

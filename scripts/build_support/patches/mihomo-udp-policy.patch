@@ -1,0 +1,301 @@
+diff --git a/constant/adapters.go b/constant/adapters.go
+--- a/constant/adapters.go
++++ b/constant/adapters.go
+@@ -279,6 +279,11 @@
+ 	InAddr() net.Addr
+ }
+ 
++// 拒绝回调在异步选路前准备，不得引用随后归还的入站缓冲。
++type UDPPacketRejector interface {
++	PrepareReject() func() error
++}
++
+ // PacketAdapter is a UDP Packet adapter for socks/redir/tun
+ type PacketAdapter interface {
+ 	UDPPacket
+@@ -302,6 +307,13 @@
+ // Key is a SNAT key
+ func (s *packetAdapter) Key() string {
+ 	return s.key
++}
++
++func (s *packetAdapter) PrepareReject() func() error {
++	if rejector, ok := s.UDPPacket.(UDPPacketRejector); ok {
++		return rejector.PrepareReject()
++	}
++	return nil
+ }
+ 
+ func NewPacketAdapter(packet UDPPacket, metadata *Metadata) PacketAdapter {
+diff --git a/listener/tproxy/packet.go b/listener/tproxy/packet.go
+--- a/listener/tproxy/packet.go
++++ b/listener/tproxy/packet.go
+@@ -15,6 +15,7 @@
+ type packet struct {
+ 	pc        net.PacketConn
+ 	lAddr     netip.AddrPort
++	rAddr     netip.AddrPort
+ 	buf       []byte
+ 	tunnel    C.Tunnel
+ 	additions []inbound.Addition
+@@ -22,6 +23,10 @@
+ 
+ func (c *packet) Data() []byte {
+ 	return c.buf
++}
++
++func (c *packet) PrepareReject() func() error {
++	return prepareReject(c.lAddr, c.rAddr, c.buf)
+ }
+ 
+ // WriteBack opens a new socket binding `addr` to write UDP packet back
+diff --git a/listener/tproxy/udp.go b/listener/tproxy/udp.go
+--- a/listener/tproxy/udp.go
++++ b/listener/tproxy/udp.go
+@@ -101,6 +101,7 @@
+ 	pkt := &packet{
+ 		pc:        pc,
+ 		lAddr:     lAddr,
++		rAddr:     rAddr,
+ 		buf:       buf,
+ 		tunnel:    tunnel,
+ 		additions: additions,
+diff --git a/listener/tproxy/reject_linux.go b/listener/tproxy/reject_linux.go
+new file mode 100644
+--- /dev/null
++++ b/listener/tproxy/reject_linux.go
+@@ -0,0 +1,129 @@
++//go:build linux
++
++package tproxy
++
++import (
++	"context"
++	"encoding/binary"
++	"net"
++	"net/netip"
++	"syscall"
++	"time"
++
++	"golang.org/x/net/icmp"
++	"golang.org/x/net/ipv4"
++	"golang.org/x/net/ipv6"
++	"golang.org/x/sys/unix"
++)
++
++func prepareReject(source, destination netip.AddrPort, payload []byte) func() error {
++	src, dst := source.Addr(), destination.Addr()
++	if !src.IsValid() || !dst.IsValid() || src.Is4() != dst.Is4() ||
++		src.IsUnspecified() || dst.IsUnspecified() || src.IsMulticast() || dst.IsMulticast() ||
++		dst == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
++		return nil
++	}
++	quote := quoteUDP(source, destination, payload)
++	return func() error {
++		message := icmp.Message{Body: &icmp.DstUnreach{Data: quote}}
++		network, level, transparent := "ip4:1", unix.SOL_IP, unix.IP_TRANSPARENT
++		var pseudoHeader []byte
++		if dst.Is4() {
++			message.Type, message.Code = ipv4.ICMPTypeDestinationUnreachable, 3
++		} else {
++			message.Type, message.Code = ipv6.ICMPTypeDestinationUnreachable, 4
++			network, level, transparent = "ip6:58", unix.SOL_IPV6, unix.IPV6_TRANSPARENT
++			pseudoHeader = icmp.IPv6PseudoHeader(net.IP(dst.AsSlice()), net.IP(src.AsSlice()))
++		}
++		data, err := message.Marshal(pseudoHeader)
++		if err != nil {
++			return err
++		}
++		config := net.ListenConfig{Control: func(_, _ string, raw syscall.RawConn) error {
++			var optionErr error
++			if err := raw.Control(func(fd uintptr) {
++				optionErr = unix.SetsockoptInt(int(fd), level, transparent, 1)
++			}); err != nil {
++				return err
++			}
++			return optionErr
++		}}
++		// 反馈使用原目标作为源地址，系统才能关联应用原有的 UDP 套接字。
++		conn, err := config.ListenPacket(context.Background(), network, dst.String())
++		if err != nil {
++			return err
++		}
++		defer conn.Close()
++		if err := conn.SetWriteDeadline(time.Now().Add(time.Second)); err != nil {
++			return err
++		}
++		_, err = conn.WriteTo(data, &net.IPAddr{IP: net.IP(src.AsSlice()), Zone: src.Zone()})
++		return err
++	}
++}
++
++func quoteUDP(source, destination netip.AddrPort, payload []byte) []byte {
++	src, dst := source.Addr(), destination.Addr()
++	headerSize := 20
++	if dst.Is6() {
++		headerSize = 40
++	}
++	// 只复制套接字关联所需的报头与少量负载，入站缓冲可独立回收。
++	prefixSize := len(payload)
++	if prefixSize > 8 {
++		prefixSize = 8
++	}
++	quote := make([]byte, headerSize+8+prefixSize)
++	udpLength := uint16(8 + len(payload))
++	var pseudoHeader []byte
++	if dst.Is4() {
++		quote[0], quote[8], quote[9] = 0x45, 64, 17
++		binary.BigEndian.PutUint16(quote[2:4], uint16(20)+udpLength)
++		copy(quote[12:16], src.AsSlice())
++		copy(quote[16:20], dst.AsSlice())
++		binary.BigEndian.PutUint16(quote[10:12], internetChecksum(quote[:20]))
++		pseudoHeader = make([]byte, 12)
++		copy(pseudoHeader[:4], src.AsSlice())
++		copy(pseudoHeader[4:8], dst.AsSlice())
++		pseudoHeader[9] = 17
++		binary.BigEndian.PutUint16(pseudoHeader[10:12], udpLength)
++	} else {
++		quote[0], quote[6], quote[7] = 0x60, 17, 64
++		binary.BigEndian.PutUint16(quote[4:6], udpLength)
++		copy(quote[8:24], src.AsSlice())
++		copy(quote[24:40], dst.AsSlice())
++		pseudoHeader = make([]byte, 40)
++		copy(pseudoHeader[:16], src.AsSlice())
++		copy(pseudoHeader[16:32], dst.AsSlice())
++		binary.BigEndian.PutUint32(pseudoHeader[32:36], uint32(udpLength))
++		pseudoHeader[39] = 17
++	}
++	udp := quote[headerSize : headerSize+8]
++	binary.BigEndian.PutUint16(udp[:2], source.Port())
++	binary.BigEndian.PutUint16(udp[2:4], destination.Port())
++	binary.BigEndian.PutUint16(udp[4:6], udpLength)
++	checksum := internetChecksum(pseudoHeader, udp, payload)
++	if checksum == 0 {
++		checksum = 0xffff
++	}
++	binary.BigEndian.PutUint16(udp[6:8], checksum)
++	copy(quote[headerSize+8:], payload)
++	return quote
++}
++
++func internetChecksum(parts ...[]byte) uint16 {
++	var sum uint32
++	for _, data := range parts {
++		for len(data) >= 2 {
++			sum += uint32(binary.BigEndian.Uint16(data[:2]))
++			data = data[2:]
++		}
++		if len(data) != 0 {
++			sum += uint32(data[0]) << 8
++		}
++	}
++	for sum>>16 != 0 {
++		sum = sum&0xffff + sum>>16
++	}
++	return ^uint16(sum)
++}
+diff --git a/listener/tproxy/reject_other.go b/listener/tproxy/reject_other.go
+new file mode 100644
+--- /dev/null
++++ b/listener/tproxy/reject_other.go
+@@ -0,0 +1,9 @@
++//go:build !linux
++
++package tproxy
++
++import "net/netip"
++
++func prepareReject(source, destination netip.AddrPort, payload []byte) func() error {
++	return nil
++}
+diff --git a/tunnel/tunnel.go b/tunnel/tunnel.go
+--- a/tunnel/tunnel.go
++++ b/tunnel/tunnel.go
+@@ -38,17 +38,18 @@
+ )
+ 
+ var (
+-	status        = atomic.NewInt32Enum(Suspend)
+-	udpInit       sync.Once
+-	udpQueues     []chan C.PacketAdapter
+-	natTable      = nat.New()
+-	rules         []C.Rule
+-	listeners     = make(map[string]C.InboundListener)
+-	subRules      map[string][]C.Rule
+-	proxies       = make(map[string]C.Proxy)
+-	providers     map[string]P.ProxyProvider
+-	ruleProviders map[string]P.RuleProvider
+-	configMux     sync.RWMutex
++	errUDPUnsupported = errors.New("matched proxies do not support UDP")
++	status            = atomic.NewInt32Enum(Suspend)
++	udpInit           sync.Once
++	udpQueues         []chan C.PacketAdapter
++	natTable          = nat.New()
++	rules             []C.Rule
++	listeners         = make(map[string]C.InboundListener)
++	subRules          map[string][]C.Rule
++	proxies           = make(map[string]C.Proxy)
++	providers         map[string]P.ProxyProvider
++	ruleProviders     map[string]P.RuleProvider
++	configMux         sync.RWMutex
+ 
+ 	// for compatibility, lazy init
+ 	tcpQueue  chan C.ConnContext
+@@ -446,6 +447,10 @@
+ 		return sender
+ 	})
+ 	if !loaded {
++		var reject func() error
++		if rejector, ok := packet.(C.UDPPacketRejector); ok {
++			reject = rejector.PrepareReject()
++		}
+ 		dial := func() (C.PacketConn, C.WriteBackProxy, error) {
+ 			originMetadata := metadata  // save origin metadata
+ 			metadata = metadata.Clone() // don't modify PacketAdapter's metadata
+@@ -459,7 +464,16 @@
+ 
+ 			proxy, rule, err := resolveMetadata(metadata)
+ 			if err != nil {
+-				log.Warnln("[UDP] Parse metadata failed: %s", err.Error())
++				if errors.Is(err, errUDPUnsupported) {
++					log.Warnln("[UDP] Routing rejected %s --> %s: %v", metadata.SourceDetail(), metadata.RemoteAddress(), err)
++					if reject != nil {
++						if rejectErr := reject(); rejectErr != nil {
++							log.Warnln("[UDP] Rejection feedback failed: %v", rejectErr)
++						}
++					}
++				} else {
++					log.Warnln("[UDP] Parse metadata failed: %s", err.Error())
++				}
+ 				return nil, nil, err
+ 			}
+ 
+@@ -659,6 +673,7 @@
+ 	for {
+ 		var rematchProxy C.Proxy
+ 		var rematchRule C.Rule
++		var unsupportedRule C.Rule
+ 	GetRules:
+ 		for _, rule := range getRules(metadata) {
+ 			if matched, ada := rule.Match(metadata, helper); matched {
+@@ -683,6 +698,9 @@
+ 
+ 				if metadata.NetWork == C.UDP && !adapter.SupportUDP() {
+ 					log.Debugln("%s UDP is not supported", adapter.Name())
++					if unsupportedRule == nil {
++						unsupportedRule = rule
++					}
+ 					continue
+ 				}
+ 
+@@ -705,6 +723,10 @@
+ 			}
+ 			log.Debugln("[Rule] rematch proxy %s update metadata to rematch-name=%q sub-rule=%q", rematchProxy.Name(), metadata.InName, metadata.SpecialRules)
+ 			continue
++		}
++		// 显式规则可以继续选路，UDP 能力不足不能隐式绕过代理策略。
++		if unsupportedRule != nil {
++			return nil, unsupportedRule, fmt.Errorf("%w: %s", errUDPUnsupported, unsupportedRule.Adapter())
+ 		}
+ 		return proxies["DIRECT"], nil, nil
+ 	}

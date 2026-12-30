@@ -40,6 +40,12 @@ GeoSite 内存列表与匹配器同样按源内容、loader 和 matcher 分版�
 
 `-extldflags` 带 `-z,pack-relative-relocs`，把约 8 MB 的 `.rela.dyn` 换成 RELR；AGP 默认的 NDK 不会自动开启。系统从 API 30 起支持，minSdk 降到 30 以下时必须去掉，否则库在旧系统上加载失败。
 
+## UDP 出站与拒绝反馈
+
+规则模式保留后续可用 UDP 出站和明确的 DIRECT 规则；命中的出站全部不支持 UDP 时返回明确错误，不能隐式转 DIRECT。PASS、Rematch、无匹配规则及 TCP 保持各自选路语义。
+
+ROOT TPROXY 的能力拒绝通过原目标源地址发送 IPv4 / IPv6 ICMP 端口不可达，引用的 UDP 报头在异步选路前快照，不依赖回收后的入站缓冲。反馈失败只记录原因，仍保持拒绝，不另选直连出站。
+
 ## CMake
 
 CMake `dependsOn(buildMihomo)`，产出两个链接 libmihomo.so 的轻量库（IMPORTED + IMPORTED_SONAME）：`libmihomo_runner.so`（PIE wrapper）与 `libstelliberty_jni.so`（JNI 桥）。

@@ -199,6 +199,8 @@
     <string name="proxy_sort_reverse">倒序</string>
     <string name="proxy_test_group_delay">测试延迟</string>
     <string name="proxy_test_node_delay">测试节点延迟</string>
+    <string name="proxy_udp_supported">UDP</string>
+    <string name="proxy_udp_unsupported">无 UDP</string>
     <string name="proxy_fixed">已固定到此节点</string>
     <string name="proxy_unfix">解除固定，恢复自动选择</string>
 
